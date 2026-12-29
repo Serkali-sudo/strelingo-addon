@@ -127,7 +127,11 @@ The addon is now installed and configured with your chosen languages.
 
 ## Testing
 
-Run encoding tests to verify subtitle decoding works correctly across 40+ languages:
+See the [matching benchmark and results](docs/subtitle-matching.md) to compare two revisions on the same subtitle releases.
+
+Run `npm run test:matching` offline to check alignment and cue grouping. The merger keeps the main track as the timing reference. It checks for a shared delay and playback speed, then looks for local timing changes around edits. It only adjusts the translation when the overlap score improves. Different cuts or missing dialogue can still leave lines unpaired.
+
+The live end-to-end tests use OpenSubtitles, including English–Turkish pairs. They require a local storage directory and network access to the search and download hosts. Results depend on which releases are available. The encoding tests check decoding across 40+ languages.
 
 ```bash
 npm test                                # Run all tests

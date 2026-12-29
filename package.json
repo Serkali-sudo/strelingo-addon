@@ -11,7 +11,10 @@
     "build": "tsc",
     "deploy": "wrangler deploy src/index.ts",
     "deploy:vercel": "vercel --prod",
-    "test": "npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
+    "test:matching": "tsx test/subtitleMatching.test.ts",
+    "bench:matching": "tsx test/benchmarkMatching.ts",
+    "fetch:matching": "tsx test/fetchMatchingSamples.ts",
+    "test": "npm run test:matching && tsx test/preview.test.ts && npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
     "test:encoding": "npx tsx test/encoding.test.ts",
     "test:e2e": "npx tsx test/e2e.test.ts"
   },
@@ -31,8 +34,9 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260518.1",
+    "@types/node": "24.19.5",
     "typescript": "6.0.3",
-    "wrangler": "4.92.0"
+    "wrangler": "4.177.0"
   },
   "engines": {
     "node": ">=18"

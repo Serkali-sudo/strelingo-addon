@@ -198,6 +198,19 @@ body::after {
     margin-bottom: 6px;
 }
 
+.preview-badge {
+    display: inline-block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    margin-bottom: 8px;
+    padding: 4px 12px;
+    border-radius: 20px;
+    background: #ffcf68;
+    color: #342305;
+    font: 700 12px/1.4 monospace;
+    letter-spacing: 0.6px;
+}
+
 .badge {
     position: absolute;
     top: 14px;
@@ -840,6 +853,7 @@ export interface Manifest {
 }
 
 interface LandingTemplateOptions {
+    preview?: string;
     /** Maps a lowercased BCP-47 tag (e.g. "tr", "pt-br") to this addon's
      * 3-letter language code, for client-side browser-language detection.
      * Only needed when a `select` field sets `browserDetect: true`. */
@@ -1230,7 +1244,7 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${escapedName} - Stremio Addon</title>
+    <title>${opts.preview ? '[Preview] ' : ''}${escapedName} - Stremio Addon</title>
     <link rel="shortcut icon" href="${logo}" type="image/x-icon">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>${STYLESHEET}</style>
@@ -1242,6 +1256,7 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
         <span class="badge">v${manifest.version || '0.0.0'}</span>
         <div class="logo-wrap"><img src="${logo}" alt="${escapedName}"></div>
         <div class="header-row">
+            ${opts.preview ? `<span class="preview-badge">PREVIEW · ${escapeHtml(opts.preview)}</span>` : ''}
             <h1 class="title">${escapedName}</h1>
         </div>
         <div id="langLabel" class="lang-label"></div>

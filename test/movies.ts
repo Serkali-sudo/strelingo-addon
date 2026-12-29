@@ -223,6 +223,7 @@ const movies: MovieConfig[] = [
         name: 'Star Wars: Episode VI - Return of the Jedi',
         expectedStrings: {
             'en': ['Luke', 'Vader', 'Jedi', 'Force'],
+            'tr': ['güç', 'Güç', 'için', 'değil'],
             'zh': ['維達', '路克', '絕地', '天行者'],
             'ru': ['Люк', 'Соло', 'Скайуокер', 'галактик'],
             'ja': ['ルーク', 'ソロ', 'ジェダイ', 'スカイウォーカー'],

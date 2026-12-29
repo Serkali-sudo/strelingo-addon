@@ -47,7 +47,7 @@ const LANGUAGE_PAIRS: LanguagePair[] = [
     { main: 'eng', trans: 'rus', name: 'English + Russian (Latin+Cyrillic)' },
     { main: 'spa', trans: 'ell', name: 'Spanish + Greek (Latin+Greek)' },
     { main: 'eng', trans: 'zht', name: 'English + Chinese (Latin+CJK)' },
-    { main: 'rus', trans: 'jpn', name: 'Russian + Japanese (Cyrillic+CJK)' },
+    { main: 'eng', trans: 'tur', name: 'English + Turkish (Latin+Latin)' },
 ];
 
 const TEST_MOVIES = movies.filter(m => m.type !== 'series');

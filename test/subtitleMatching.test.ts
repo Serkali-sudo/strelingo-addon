@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
     mergeSubtitlesByTime,
+    parseSrtTimeToMs,
     rankSubtitleCandidates,
     sanitizeSubtitleText
 } from '../src/subtitleMatching.ts';
@@ -37,7 +38,9 @@ const toSrtTime = (ms) => {
         ]
     );
 
-    assert.equal(merged[0].text, '<b>Main</b>\n<i>> best overlap</i>');
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].text, '<i>> too early</i>');
+    assert.equal(merged[1].text, '<b>Main</b>\n<i>> best overlap</i>');
 }
 
 {
@@ -151,11 +154,7 @@ const toSrtTime = (ms) => {
     assert.equal(merged[0].endTime, '00:00:14,000');
 }
 
-// An untranslated main cue (e.g. a skipped song line) sitting right before a
-// genuinely-translated cue must never have its text glued onto that cue's
-// translation, even when both happen to fall back to the same nearby
-// translation cue (the untranslated one has no material overlap of its own;
-// the next one owns the cue for real).
+// An untranslated line must not borrow a translation from the next cue.
 {
     const merged = mergeSubtitlesByTime(
         [
@@ -166,7 +165,7 @@ const toSrtTime = (ms) => {
     );
 
     assert.equal(merged.length, 2);
-    assert.equal(merged[0].text, '<b>La la la</b>\n<i>> Ceviri</i>');
+    assert.equal(merged[0].text, 'La la la');
     assert.equal(merged[1].text, '<b>Real line</b>\n<i>> Ceviri</i>');
 }
 
@@ -329,6 +328,137 @@ const toSrtTime = (ms) => {
         sanitizeSubtitleText('(muttering something\nunder his breath)\nHello there.'),
         'Hello there.'
     );
+}
+
+// A missing reply should stay untranslated even though the following
+// line is inside the gap tolerance. The orphaned translation stays timed.
+{
+    const mains = [
+        cue('2', '00:00:12,100', '00:00:13,900', 'Good morning.'),
+        cue('1', '00:00:10,000', '00:00:12,000', 'Oh!')
+    ];
+    const translations = [
+        cue('1', '00:00:12,100', '00:00:13,900', 'Günaydın.'),
+        cue('2', '00:00:16,000', '00:00:17,000', 'Sonra.')
+    ];
+    const merged = mergeSubtitlesByTime(mains, translations);
+    assert.deepEqual(merged.map(c => [c.id, c.mainText, c.transText]), [
+        ['1', 'Oh!', ''], ['2', 'Good morning.', 'Günaydın.'], ['3', '', 'Sonra.']
+    ]);
+    assert.equal(merged[2].startTime, translations[1].startTime);
+    assert.equal(mains[0].id, '2');
+}
+
+// Keep split dialogue together, but don't append it to a neighbour that
+// already owns a translation.
+{
+    const merged = mergeSubtitlesByTime([
+        cue('1', '00:00:01,000', '00:00:03,000', 'Ready?'),
+        cue('2', '00:00:03,000', '00:00:05,000', 'Yes.')
+    ], [
+        cue('1', '00:00:01,000', '00:00:04,000', 'Hazır mısın?'),
+        cue('2', '00:00:04,000', '00:00:05,000', 'Evet.')
+    ]);
+    assert.deepEqual(merged.map(c => c.transText), ['Hazır mısın?', 'Evet.']);
+}
+
+// Long releases with a different clock, intermittent omissions, timing
+// jitter and an edit. Count exact line identities, not just time overlaps.
+for (const [scale, shift, edit] of [[25 * 1.001 / 24, 1000, 0], [0.95904, -9000, -7000], [1.02, 5300, 0]]) {
+    const mains = [];
+    const translations = [];
+    let start = 60000;
+    let seed = 19;
+    for (let i = 0; i < 900; i++) {
+        seed = (seed * 16807) % 2147483647;
+        const end = start + 1000 + seed % 2000;
+        mains.push(cue(String(i), toSrtTime(start), toSrtTime(end), `Line ${i}`));
+        if (i % 11 !== 3) {
+            const delay = shift + (i >= 450 ? edit : 0) + seed % 121 - 60;
+            const time = ms => toSrtTime(Math.round(ms * scale + delay));
+            translations.push(cue(String(i), time(start), time(end), `Çeviri ${i}`));
+        }
+        start = end + 1200 + seed % 9000;
+    }
+    const merged = mergeSubtitlesByTime(mains, translations);
+    const paired = merged.filter(c => c.mainText && c.transText === c.mainText.replace('Line', 'Çeviri'));
+    assert.ok(paired.length >= translations.length * 0.97, `${scale}: ${paired.length}/${translations.length} correct pairs`);
+    assert.equal(paired[0].startTime, mains[0].startTime);
+    assert.equal(paired.at(-1).endTime, mains.at(-1).endTime);
+}
+
+// A translated phrase spans a sentence boundary. The next line mentions
+// the same name or number, despite a slightly smaller overlap.
+for (const [phrase, expected] of [
+    ['Meral geliyor.', 'right'],
+    ['Tren 42 kalkıyor.', 'right'],
+    ['Tren 142 kalkıyor.', 'left'],
+    ['Meralden haber var.', 'left'],
+    ['Tren geliyor.', 'left']
+]) {
+    const rows = mergeSubtitlesByTime([
+        cue('1', '00:00:01,000', '00:00:05,000', 'Here it comes.'),
+        cue('2', '00:00:05,000', '00:00:09,000', 'Meral is on train 42.')
+    ], [
+        cue('1', '00:00:01,000', '00:00:03,000', 'Bak!'),
+        cue('2', '00:00:03,000', '00:00:06,800', phrase),
+        cue('3', '00:00:06,800', '00:00:09,000', 'Acele et!')
+    ]);
+    assert.deepEqual(rows.map(row => row.transText), expected === 'right'
+        ? ['Bak!', phrase + ' Acele et!']
+        : ['Bak! ' + phrase, 'Acele et!']);
+}
+
+// A single edit should change the delay at the actual dialogue boundary,
+// even when most of the running time is already in sync.
+for (const cut of [27, 149, 375]) {
+    const main = [];
+    const trans = [];
+    let start = 10000;
+    for (let i = 0; i < 400; i++) {
+        const end = start + 900 + (i * 379 % 1500);
+        const offset = i >= cut ? 10300 : 0;
+        main.push(cue(String(i), toSrtTime(start), toSrtTime(end), 'A' + i));
+        trans.push(cue(String(i), toSrtTime(start + offset), toSrtTime(end + offset), 'B' + i));
+        start = end + 800 + (i * 569 % 3100);
+    }
+    const merged = mergeSubtitlesByTime(main, trans);
+    assert.equal(merged.length, main.length);
+    for (const [i, row] of merged.entries()) {
+        assert.equal(row.transText, 'B' + i, `edit at ${cut}, line ${i}`);
+        assert.equal(row.startTime, main[i].startTime);
+        assert.equal(row.endTime, main[i].endTime);
+    }
+}
+
+assert.equal(sanitizeSubtitleText('  Merhaba  !\r\n-\r\nNasılsın ?'), 'Merhaba! Nasılsın?');
+assert.equal(parseSrtTimeToMs('01:23:45.678'), 5025678);
+assert.equal(parseSrtTimeToMs('01:23:45,678'), 5025678);
+assert.equal(parseSrtTimeToMs('01:23:45,67x'), null);
+assert.equal(parseSrtTimeToMs('1:23:45,678'), null);
+
+// Keep the parser's numeric and string timestamps consistent on both
+// joined dialogue and translation-only lines moved by the clock fit.
+{
+    const line = (i, start, end, text) => Object.freeze({
+        ...cue(String(i), toSrtTime(start), toSrtTime(end), text),
+        startSeconds: start / 1000, endSeconds: end / 1000
+    });
+    const joined = mergeSubtitlesByTime(
+        [line(1, 5000, 6000, 'Come'), line(2, 6100, 7000, 'here')],
+        [line(1, 5000, 7000, 'Buraya gel')]
+    );
+    assert.equal(joined.length, 1);
+    assert.equal(joined[0].endSeconds, 7);
+
+    const main = [10000, 23000, 31000, 50000].map((t, i) => line(i, t, t + 2000, 'Main'));
+    const translation = [13000, 26000, 34000, 53000, 63000].map((t, i) => line(i, t, t + 2000, 'Translation'));
+    const rows = mergeSubtitlesByTime(main, translation);
+    assert.equal(rows.length, 5);
+    assert.equal(rows[4].startSeconds, 60);
+    assert.equal(rows[4].endSeconds, 62);
+    assert.equal(rows[4].startTime, '00:01:00,000');
+    assert.equal(translation[4].startSeconds, 63);
 }
 
 console.log('subtitleMatching tests passed');
