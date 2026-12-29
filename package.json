@@ -36,7 +36,7 @@
     "@cloudflare/workers-types": "4.20260518.1",
     "@types/node": "24.19.5",
     "typescript": "6.0.3",
-    "wrangler": "4.92.0"
+    "wrangler": "4.177.0"
   },
   "engines": {
     "node": ">=18"

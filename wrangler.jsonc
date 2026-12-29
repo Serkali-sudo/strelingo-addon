@@ -14,5 +14,11 @@
   },
   "vars": {
     "ENABLE_DIRECT_SERVING": "true"
+  },
+  "previews": {
+    "vars": {
+      "ENABLE_DIRECT_SERVING": "true",
+      "ADDON_NAME": "Strelingo Preview"
+    }
   }
 }
