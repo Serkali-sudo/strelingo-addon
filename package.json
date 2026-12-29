@@ -11,7 +11,8 @@
     "build": "tsc",
     "deploy": "wrangler deploy src/index.ts",
     "deploy:vercel": "vercel --prod",
-    "test": "npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
+    "test:matching": "tsx test/subtitleMatching.test.ts",
+    "test": "npm run test:matching && npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
     "test:encoding": "npx tsx test/encoding.test.ts",
     "test:e2e": "npx tsx test/e2e.test.ts"
   },
