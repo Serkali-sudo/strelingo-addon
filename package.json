@@ -14,7 +14,7 @@
     "test:matching": "tsx test/subtitleMatching.test.ts",
     "bench:matching": "tsx test/benchmarkMatching.ts",
     "fetch:matching": "tsx test/fetchMatchingSamples.ts",
-    "test": "npm run test:matching && npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
+    "test": "npm run test:matching && tsx test/preview.test.ts && npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
     "test:encoding": "npx tsx test/encoding.test.ts",
     "test:e2e": "npx tsx test/e2e.test.ts"
   },

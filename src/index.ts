@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { head, put } from '@vercel/blob';
@@ -926,18 +926,28 @@ const app = new Hono();
 
 app.use('*', cors());
 
+// Legacy Cloudflare previews prefix the Worker name with a branch or version.
+function previewLabel(c: Context): string | undefined {
+    const host = new URL(c.req.url).hostname;
+    return /^([a-z0-9-]+)-strelingo-addon\.[a-z0-9-]+\.workers\.dev$/.exec(host)?.[1];
+}
+
+function stremioManifest(c: Context): Manifest {
+    const label = previewLabel(c);
+    const name = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
+    return getManifest(label ? `[Preview · ${label}] ${name}` : name);
+}
+
 // Manifest route handlers
 app.get('/manifest.json', (c) => {
-    const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    const manifest = getManifest(addonName);
+    const manifest = stremioManifest(c);
     manifest.config = toStremioSafeConfig(manifest.config);
     return c.json(manifest);
 });
 
 app.get('/:config/manifest.json', (c) => {
     const configParam = c.req.param('config');
-    const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    const manifest = getManifest(addonName);
+    const manifest = stremioManifest(c);
 
     let configObj: any = {};
     if (configParam) {
@@ -990,7 +1000,7 @@ app.get('/', (c) => {
     if (hasConfig) {
         return c.redirect('/configure');
     }
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap }));
+    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
 });
 
 app.get('/configure', (c) => {
@@ -1004,7 +1014,7 @@ app.get('/configure', (c) => {
             return item;
         });
     }
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap }));
+    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
 });
 
 app.get('/:config/configure', (c) => {
@@ -1043,7 +1053,7 @@ app.get('/:config/configure', (c) => {
         manifest.name = `${manifest.name} (${mainLangCode}+${transLangCode})`;
     }
 
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap }));
+    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
 });
 
 app.get('/:config', (c) => {
