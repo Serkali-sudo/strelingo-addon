@@ -4,7 +4,7 @@ import { cors } from 'hono/cors';
 import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { head, put } from '@vercel/blob';
 
-import SRTParser2 from 'srt-parser-2';
+import SRTParser2, { type Line as SRTLine } from 'srt-parser-2';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
@@ -33,8 +33,7 @@ import {
 } from './providers';
 import {
     mergeSubtitlesByTime,
-    type SubtitleCandidate,
-    type SubtitleCue
+    type SubtitleCandidate
 } from './subtitleMatching';
 
 // Cache for dynamically resolved languages map
@@ -87,8 +86,6 @@ interface SubtitleInfo extends SubtitleCandidate {
     season?: string;
     episode?: string;
 }
-
-interface SRTLine extends SubtitleCue {}
 
 // Extra download-time hints for a subtitle source: auth headers (SubSource) and
 // the season/episode used to pick the right file out of a zipped season pack.
@@ -421,11 +418,16 @@ function makeCacheKey(url: string): Request | null {
     }
 }
 
+// Workers extends the standard CacheStorage interface with a default cache.
+function workerCache(): Cache | undefined {
+    if (typeof caches === 'undefined') return undefined;
+    return (caches as CacheStorage & { default?: Cache }).default;
+}
+
 async function getCachedResponse(cacheKey: Request | null): Promise<Response | null> {
-    if (!cacheKey || typeof caches === 'undefined') return null;
+    if (!cacheKey) return null;
     try {
-        const cache = caches.default;
-        return await cache.match(cacheKey);
+        return (await workerCache()?.match(cacheKey)) ?? null;
     } catch (e: any) {
         console.warn("Cache read error:", e.message);
         return null;
@@ -433,9 +435,10 @@ async function getCachedResponse(cacheKey: Request | null): Promise<Response | n
 }
 
 function putCachedResponse(cacheKey: Request | null, response: Response, executionCtx?: any): void {
-    if (!cacheKey || typeof caches === 'undefined') return;
+    if (!cacheKey) return;
     try {
-        const cache = caches.default;
+        const cache = workerCache();
+        if (!cache) return;
         const putPromise = cache.put(cacheKey, response.clone());
         if (executionCtx?.waitUntil) {
             executionCtx.waitUntil(putPromise);
@@ -716,7 +719,7 @@ async function fetchSubtitleContent(
         if (!response.ok) throw new Error(`fetch responded with ${response.status}`);
 
         const arrayBuffer = await response.arrayBuffer();
-        let buffer = Buffer.from(arrayBuffer);
+        let buffer: Buffer = Buffer.from(arrayBuffer);
 
         // Some providers deliver zipped subtitles; extract the right file before decoding.
         if (isZipBuffer(buffer)) {
@@ -758,11 +761,6 @@ function subtitleFetchOptions(meta: { apiKey?: string; season?: string; episode?
     return options;
 }
 
-// Merges two arrays of parsed subtitles based on time
-function mergeSubtitles(mainSubs: SRTLine[], transSubs: SRTLine[], mergeThresholdMs = 500): SRTLine[] {
-    return mergeSubtitlesByTime(mainSubs, transSubs, mergeThresholdMs);
-}
-
 // Formats an array of subtitle objects back into SRT text
 function formatSrt(subtitleArray: SRTLine[]): string | null {
     if (!Array.isArray(subtitleArray)) {
@@ -770,13 +768,8 @@ function formatSrt(subtitleArray: SRTLine[]): string | null {
         return null;
     }
     try {
-        const parser = new SRTParser2();
-        // Ensure IDs are sequential numbers as strings, as required by srt-parser-2
-        const sanitizedArray = subtitleArray.map((sub, index) => ({
-            ...sub,
-            id: (index + 1).toString()
-        }));
-        return parser.toSrt(sanitizedArray);
+        // mergeSubtitlesByTime already emits sequential IDs in display order.
+        return new SRTParser2().toSrt(subtitleArray);
     } catch (error: any) {
         console.error('Error formatting SRT:', error.message);
         console.error('Problematic data for formatSrt:', JSON.stringify(subtitleArray.slice(0, 5)));
@@ -824,7 +817,7 @@ function parseSrt(srtText: string): SRTLine[] | null {
             return null;
         }
 
-        return subtitles as SRTLine[];
+        return subtitles;
     } catch (error: any) {
         console.error('Error parsing SRT:', error.message);
         return null;
@@ -1553,7 +1546,7 @@ async function buildMergedSubtitle(params: LazySubtitlePayload): Promise<string>
 
     console.log(`[serve] merging main=${params.mainUrl} trans=${params.transUrl}`);
 
-    const mergedParsed = mergeSubtitles([...mainParsed], transParsed);
+    const mergedParsed = mergeSubtitlesByTime(mainParsed, transParsed);
     if (!mergedParsed || mergedParsed.length === 0) throw new Error("Failed to merge subtitles");
 
     const subtitleContent = formatMergedSubtitle(mergedParsed, getSubtitleOutputOptions(params.outputOptions));
@@ -1826,9 +1819,9 @@ async function handleSubtitlesRequest(c: any) {
                     if (!transSubContent) continue;
 
                     const transParsed = parseSrt(transSubContent);
-                    if (!transParsed) continue;
+                    if (!mainParsed || !transParsed) continue;
 
-                    const mergedParsed = mergeSubtitles([...mainParsed], transParsed);
+                    const mergedParsed = mergeSubtitlesByTime(mainParsed, transParsed);
                     if (!mergedParsed || mergedParsed.length === 0) continue;
 
                     const subtitleContent = formatMergedSubtitle(mergedParsed, outputOptions);

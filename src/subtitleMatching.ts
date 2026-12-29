@@ -2,6 +2,9 @@ export interface SubtitleCue {
     id: string;
     startTime: string;
     endTime: string;
+    // Numeric timestamps supplied by srt-parser-2.
+    startSeconds?: number;
+    endSeconds?: number;
     text: string;
     // Retain the language boundary for styled output without changing SRT text.
     mainText?: string;
@@ -121,11 +124,16 @@ const PUNCTUATION_ONLY_LINE_PATTERN = /^[\s\-–—.,;:!?'"“”‘’#~*]*$/;
 
 export function sanitizeSubtitleText(text: string): string {
     if (!text) return '';
-    // Most plain dialogue has no markup, annotations or speaker labels.
-    if (!/[<{&\[(♪♫♬#:\r\n]/.test(text)) {
-        if (PUNCTUATION_ONLY_LINE_PATTERN.test(text)) return '';
-        const plain = text.trim();
-        if (!/\s[\s.,!?;:]|[^\S ]/.test(plain)) return plain;
+    // Plain dialogue only needs whitespace cleanup. Keep line-level
+    // filtering for standalone dashes, punctuation and speaker labels.
+    if (!/[<{&\[(♪♫♬#:]/.test(text)) {
+        let plain = text.trim();
+        if (!/[\r\n]/.test(plain)) {
+            if (PUNCTUATION_ONLY_LINE_PATTERN.test(plain)) return '';
+            if (!/\s[\s.,!?;:]|[^\S ]/.test(plain)) return plain;
+        } else {
+            plain = plain.split(/\r\n?|\n/).filter(line => !PUNCTUATION_ONLY_LINE_PATTERN.test(line)).join(' ').trim();
+        }
         return plain.replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1');
     }
     return text
@@ -159,15 +167,18 @@ export function sanitizeSubtitleText(text: string): string {
 }
 
 export function parseSrtTimeToMs(timeString: string): number | null {
-    const match = /^(\d{2}):(\d{2}):(\d{2})[,.](\d{3})$/.exec(timeString || '');
-    if (!match) return null;
-
-    const hours = Number(match[1]);
-    const minutes = Number(match[2]);
-    const seconds = Number(match[3]);
-    const milliseconds = Number(match[4]);
-
+    // Validate once and read the fixed SRT fields without allocating
+    // capture strings for both endpoints of every cue.
+    if (!/^\d{2}:\d{2}:\d{2}[,.]\d{3}$/.test(timeString)) return null;
+    const hours = twoDigits(timeString, 0);
+    const minutes = twoDigits(timeString, 3);
+    const seconds = twoDigits(timeString, 6);
+    const milliseconds = twoDigits(timeString, 9) * 10 + timeString.charCodeAt(11) - 48;
     return (hours * 3600 + minutes * 60 + seconds) * 1000 + milliseconds;
+}
+
+function twoDigits(value: string, index: number): number {
+    return (value.charCodeAt(index) - 48) * 10 + value.charCodeAt(index + 1) - 48;
 }
 
 function formatMsToSrtTime(ms: number): string {
@@ -179,6 +190,16 @@ function formatMsToSrtTime(ms: number): string {
 
     const pad = (num: number, len: number) => String(num).padStart(len, '0');
     return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(seconds, 2)},${pad(milliseconds, 3)}`;
+}
+
+// For a translation straddling a boundary, an unchanged name or number
+// can break a near tie. Require whole words, including across scripts.
+function sharesMarker(a: string, b: string): boolean {
+    const words = /[\p{L}\p{M}\p{N}]+/gu;
+    const markers = a.match(words);
+    const translated = b.match(words);
+    return !!markers && !!translated && markers.some(word =>
+        /^(?:\p{Lu}\p{L}{3,}|\d{2,})$/u.test(word) && translated.includes(word));
 }
 
 export function mergeSubtitlesByTime<T extends SubtitleCue>(
@@ -202,6 +223,7 @@ export function mergeSubtitlesByTime<T extends SubtitleCue>(
         while (first < mainTimed.length && mainTimed[first].endMs < trans.startMs - mergeThresholdMs) first++;
         let owner = -1;
         let best = -Infinity;
+        let runnerUp = -1;
         for (let mi = first; mi < mainTimed.length; mi++) {
             const main = mainTimed[mi];
             if (main.startMs > trans.endMs + mergeThresholdMs) break;
@@ -209,8 +231,11 @@ export function mergeSubtitlesByTime<T extends SubtitleCue>(
             if (overlap < -mergeThresholdMs) continue;
             if (overlap > best || (overlap === best &&
                 Math.abs(main.midMs - trans.midMs) < Math.abs(mainTimed[owner].midMs - trans.midMs))) {
+                runnerUp = owner;
                 best = overlap;
                 owner = mi;
+            } else if (runnerUp < 0 || overlap > overlapMs(mainTimed[runnerUp], trans)) {
+                runnerUp = mi;
             }
             if (overlap >= SPANNING_COVERAGE_RATIO * main.durationMs &&
                 (shared[mi] < 0 || overlap > overlapMs(main, translations[shared[mi]]))) {
@@ -218,6 +243,15 @@ export function mergeSubtitlesByTime<T extends SubtitleCue>(
             }
         }
         if (owner < 0) continue;
+        if (runnerUp >= 0) {
+            const other = mainTimed[runnerUp];
+            const overlap = overlapMs(other, trans);
+            if (overlap >= Math.max(best * 0.65, trans.durationMs * 0.3) &&
+                sharesMarker(other.text, trans.text) && !sharesMarker(mainTimed[owner].text, trans.text)) {
+                owner = runnerUp;
+                best = overlap;
+            }
+        }
         const main = mainTimed[owner];
         if (best >= 250 || best >= 0.35 * Math.min(main.durationMs, trans.durationMs)) {
             picked[owner].push(trans);
@@ -247,12 +281,15 @@ export function mergeSubtitlesByTime<T extends SubtitleCue>(
         while (next < translations.length && translations[next].startMs < time) {
             const trans = translations[next];
             if (used[next++] || trans.endMs <= 0) continue;
-            merged.push({
+            const row = {
                 ...trans.cue, id: String(merged.length + 1),
                 startTime: formatMsToSrtTime(trans.startMs),
                 endTime: formatMsToSrtTime(trans.endMs),
                 text: `<i>> ${trans.text}</i>`, mainText: '', transText: trans.text
-            });
+            };
+            if ('startSeconds' in row) row.startSeconds = Math.max(0, trans.startMs) / 1000;
+            if ('endSeconds' in row) row.endSeconds = trans.endMs / 1000;
+            merged.push(row);
         }
     }
 
@@ -279,11 +316,13 @@ export function mergeSubtitlesByTime<T extends SubtitleCue>(
             if (i && matches[i].text === matches[i - 1].text) continue;
             transText += (transText ? ' ' : '') + matches[i].text;
         }
-        merged.push({
+        const row = {
             ...main.cue, id: String(merged.length + 1), endTime: end.cue.endTime,
             text: transText ? `<b>${mainText}</b>\n<i>> ${transText}</i>` : mainText,
             mainText, transText
-        });
+        };
+        if (end !== main && 'endSeconds' in row) row.endSeconds = end.endMs / 1000;
+        merged.push(row);
     }
     emitUnmatchedBefore(Infinity);
     return merged;
@@ -309,6 +348,17 @@ interface OffsetPeak {
 
 type Timeline = TimedCue<SubtitleCue>[];
 
+function firstAtOrAfter(track: Timeline, minStart: number): number {
+    let cursor = 0;
+    let hi = track.length;
+    while (cursor < hi) {
+        const mid = (cursor + hi) >> 1;
+        if (track[mid].startMs < minStart) cursor = mid + 1;
+        else hi = mid;
+    }
+    return cursor;
+}
+
 // Matching starts vote for a delay. Similar durations carry more weight.
 // Smooth over adjacent bins so that rounding on a boundary can't split a
 // good match. Reuse one fixed-size histogram, without sorting cue pairs.
@@ -319,13 +369,7 @@ function findDelay(main: Timeline, trans: Timeline, rate: number, from: number, 
     const radius = to - from === main.length ? SEARCH_MS : SEARCH_MS / 2;
     // Start each block at its first possible match, even late in a long film.
     const minStart = main[from].startMs * rate + preferred - radius;
-    let cursor = 0;
-    let hi = trans.length;
-    while (cursor < hi) {
-        const mid = (cursor + hi) >> 1;
-        if (trans[mid].startMs < minStart) cursor = mid + 1;
-        else hi = mid;
-    }
+    let cursor = firstAtOrAfter(trans, minStart);
     for (let i = 0; i < samples; i++) {
         const cue = main[from + Math.floor(i * (to - from) / samples)];
         const start = cue.startMs * rate + preferred;
@@ -398,8 +442,8 @@ function alignTranslations<T extends SubtitleCue>(main: TimedCue<T>[], trans: Ti
     const strongPeak = peak.support > 0.35;
     const blockSize = strongPeak ? 20 : 48;
     const blocks = Math.max(1, Math.floor(main.length / blockSize));
-    const anchors: { at: number; offset: number }[] = [];
-    if (blocks > 1 && peak.support < 0.9) {
+    const anchors: Anchor[] = [];
+    if (blocks > 1 && peak.support < 0.98) {
         for (let i = 0; i < blocks; i++) {
             const from = Math.floor(i * main.length / blocks);
             const to = Math.floor((i + 1) * main.length / blocks);
@@ -411,7 +455,7 @@ function alignTranslations<T extends SubtitleCue>(main: TimedCue<T>[], trans: Ti
         }
     }
     if (weakGlobal && anchors.length < Math.max(2, blocks / 2)) return trans;
-    const aligned = applyClock(trans, rate, anchors.length >= 2 ? anchors : [{ at: 0, offset: peak.offset }]);
+    const aligned = applyClock(main, trans, rate, anchors.length >= 2 ? anchors : [{ at: 0, offset: peak.offset }]);
     // Noisy clusters should not pull an already well-aligned track away
     // from the main dialogue. Compare overlap relative to cue length.
     if (aligned === trans) return trans;
@@ -433,21 +477,70 @@ function timingFit(main: Timeline, trans: Timeline): number {
     return total;
 }
 
+interface Anchor {
+    at: number;
+    offset: number;
+}
+
+// For a discontinuity, choose one switch between the two clocks. Moving
+// the switch past a cue gains its score on the old clock and loses its
+// score on the new one. The best prefix gives the cut in a single scan.
+function locateCut(main: Timeline, trans: Timeline, rate: number, a: Anchor, b: Anchor): number | null {
+    function evidence(cue: TimedCue<SubtitleCue>, offset: number): number {
+        const start = (cue.startMs - offset) / rate;
+        const duration = cue.durationMs / rate;
+        let best = 0;
+        for (let i = firstAtOrAfter(main, start - 600); i < main.length && main[i].startMs < start + 600; i++) {
+            const proximity = 1 - Math.abs(start - main[i].startMs) / 600;
+            best = Math.max(best, proximity * Math.min(duration, main[i].durationMs) / Math.max(duration, main[i].durationMs));
+        }
+        return best;
+    }
+
+    let cut = a.at;
+    let score = 0;
+    let best = 0;
+    let after = 0;
+    let gradual = 0;
+    const from = firstAtOrAfter(trans, a.at);
+    const to = firstAtOrAfter(trans, b.at);
+    for (let i = from; i < to; i++) {
+        const right = evidence(trans[i], b.offset);
+        const fraction = (trans[i].startMs - a.at) / (b.at - a.at);
+        gradual += evidence(trans[i], a.offset + fraction * (b.offset - a.offset));
+        after += right;
+        score += evidence(trans[i], a.offset) - right;
+        if (score > best) {
+            best = score;
+            cut = trans[i].startMs + 1;
+        }
+    }
+    // Prefer gradual drift if neither model has many nearby starts.
+    const step = best + after;
+    return step > Math.max(gradual * 1.1, (to - from) / 4) ? cut : null;
+}
+
 function applyClock<T extends SubtitleCue>(
-    trans: TimedCue<T>[], rate: number, anchors: { at: number; offset: number }[]
+    main: Timeline, trans: TimedCue<T>[], rate: number, anchors: Anchor[]
 ): TimedCue<T>[] {
     if (rate === 1 && anchors.every(a => Math.abs(a.offset) < 150)) return trans;
 
+    const cuts = anchors.map((a, i) => {
+        const b = anchors[i + 1];
+        if (!b || Math.abs(b.offset - a.offset) <= 1500) return null;
+        return locateCut(main, trans, rate, a, b);
+    });
     let index = 0;
     const aligned = trans.map(cue => {
         while (index + 1 < anchors.length && anchors[index + 1].at <= cue.startMs) index++;
         const a = anchors[index];
         const b = anchors[index + 1];
         let offset = a.offset;
-        if (b && cue.startMs > a.at) {
-            const fraction = (cue.startMs - a.at) / (b.at - a.at);
-            const change = b.offset - a.offset;
-            offset += change * (Math.abs(change) > 1500 ? Math.round(fraction) : fraction);
+        const cut = cuts[index];
+        if (cut !== null) {
+            if (cue.startMs >= cut) offset = b.offset;
+        } else if (b && cue.startMs > a.at) {
+            offset += (b.offset - a.offset) * (cue.startMs - a.at) / (b.at - a.at);
         }
         const startMs = Math.round((cue.startMs - offset) / rate);
         const durationMs = Math.round(cue.durationMs / rate);
