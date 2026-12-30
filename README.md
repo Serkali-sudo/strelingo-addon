@@ -11,7 +11,9 @@ Deploy to Cloudflare Workers in one click:
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Serkali-sudo/strelingo-addon)
 
-The checked-in Wrangler config assumes a custom domain and sets `workers_dev` to `false`. If you want the default `*.workers.dev` address, set `"workers_dev": true` in `wrangler.jsonc`. For direct serving, set a random `SUBTITLE_PAYLOAD_SECRET` as a Worker secret.
+Strelingo enables the public [`workers.dev` address](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) by default. You can self-host without a custom domain. For direct serving, set a random `SUBTITLE_PAYLOAD_SECRET` as a Worker secret.
+
+A custom domain can serve the same Worker alongside `workers.dev`. Rules scoped to your own domain do not cover the additional address. To disable the public `workers.dev` address, set `"workers_dev": false` in `wrangler.jsonc` before deploying. The separate `preview_urls` setting controls legacy version previews.
 
 If you rename the Worker, set `vars.WORKER_NAME` in `wrangler.jsonc` to the same value as `name`. This lets Strelingo recognize legacy branch and version preview URLs. Recognized previews keep their own origin and omit directory registration even when they inherit production settings.
 

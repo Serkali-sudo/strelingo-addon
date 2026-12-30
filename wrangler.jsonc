@@ -6,7 +6,7 @@
     "nodejs_compat"
   ],
   "assets": { "directory": "./assets" },
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": true,
   "observability": {
     "enabled": true
