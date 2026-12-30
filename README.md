@@ -11,6 +11,12 @@ Deploy to Cloudflare Workers in one click:
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Serkali-sudo/strelingo-addon)
 
+Strelingo enables the public [`workers.dev` address](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) by default. You can self-host without a custom domain. For direct serving, set a random `SUBTITLE_PAYLOAD_SECRET` as a Worker secret.
+
+A custom domain can serve the same Worker alongside `workers.dev`. Rules scoped to your own domain do not cover the additional address. To disable the public `workers.dev` address, set `"workers_dev": false` in `wrangler.jsonc` before deploying. The separate `preview_urls` setting controls legacy version previews.
+
+If you rename the Worker, set `vars.WORKER_NAME` in `wrangler.jsonc` to the same value as `name`. This lets Strelingo recognize legacy branch and version preview URLs. Recognized previews keep their own origin and omit directory registration even when they inherit production settings.
+
 ### Vercel
 You can easily deploy this addon and host it yourself on Vercel by clicking the button below. The free hobby plan is more than enough for personal use. You may need to set up Vercel Blob storage.
 
@@ -20,6 +26,12 @@ You can easily deploy this addon and host it yourself on Vercel by clicking the 
 ```bash
 docker compose up -d
 ```
+
+### Public URLs and directory registration
+
+By default, Strelingo uses the incoming request origin. If you run behind a reverse proxy, set `EXTERNAL_URL` to the public HTTP(S) base URL in your deployment environment. This controls redirects, Stremio install links, artwork and direct or local subtitle links. For example, with `EXTERNAL_URL=https://media.example.org/strelingo`, forward `/strelingo/configure` to `/configure` and strip the same prefix from all other requests. Preserve percent-encoded paths. Keep the bundled `assets/` directory with the server.
+
+Only instances registered with [Stremio Addons](https://stremio-addons.net) need `STREMIO_ADDONS_SIGNATURE`. Set it to the public signature issued for your own listing. If you maintain an existing listing, save `stremioAddonsConfig.signature` from your current `/manifest.json` before upgrading. Leave this variable unset on unregistered hosts. Its value is published in the manifest, so **never use your private subtitle signing secret here**.
 
 ## Demo Live Addon Url
 You can either add the Stremio addon by copying this and use add addon in stremio:
@@ -128,6 +140,8 @@ The addon is now installed and configured with your chosen languages.
 ## Testing
 
 See the [matching benchmark and results](docs/subtitle-matching.md) to compare two revisions on the same subtitle releases.
+
+Run `npm run test:cache` offline to check [direct serving, cache expiry and failure handling](docs/direct-serving-cache.md).
 
 Run `npm run test:matching` offline to check alignment and cue grouping. The merger keeps the main track as the timing reference. It checks for a shared delay and playback speed, then looks for local timing changes around edits. It only adjusts the translation when the overlap score improves. Different cuts or missing dialogue can still leave lines unpaired.
 

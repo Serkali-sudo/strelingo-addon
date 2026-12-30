@@ -23,7 +23,7 @@ const STYLESHEET = `
 html, body {
     width: 100%;
     min-height: 100vh;
-    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
     color: var(--text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -59,7 +59,7 @@ body {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    font-family: system-ui, 'Segoe UI', sans-serif;
     font-weight: 600;
     font-size: 15px;
     line-height: 1.3;
@@ -853,6 +853,7 @@ export interface Manifest {
 }
 
 interface LandingTemplateOptions {
+    publicBaseUrl: string;
     preview?: string;
     /** Maps a lowercased BCP-47 tag (e.g. "tr", "pt-br") to this addon's
      * 3-letter language code, for client-side browser-language detection.
@@ -869,10 +870,9 @@ function escapeHtml(value: unknown): string {
         .replace(/'/g, '&#39;');
 }
 
-export default function landingTemplate(manifest: Manifest, opts: LandingTemplateOptions = {}): string {
+export default function landingTemplate(manifest: Manifest, opts: LandingTemplateOptions): string {
     const escapedName = escapeHtml(manifest.name);
-    const background = manifest.background || 'https://dl.strem.io/addon-background.jpg';
-    const logo = manifest.logo || 'https://dl.strem.io/addon-logo.png';
+    const logo = escapeHtml(manifest.logo);
     const githubUrl = manifest.githubUrl || '';
     const contactHTML = manifest.contactEmail ?
         `<div class="contact">
@@ -1137,12 +1137,7 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
                 const config = Object.fromEntries(
                     Array.from(new FormData(mainForm).entries()).filter(([, v]) => String(v).trim() !== '')
                 )
-                const configPath = '/' + encodeURIComponent(JSON.stringify(config))
-                const manifestPath = configPath + '/manifest.json'
-
-                installLink.href = 'stremio://' + window.location.host + manifestPath
-                webInstallLink.href = 'https://web.strem.io/#/addons?addon=' + encodeURIComponent(window.location.protocol + '//' + window.location.host + manifestPath)
-                copyLinkBtn.dataset.url = window.location.protocol + '//' + window.location.host + manifestPath
+                setInstallLinks('/' + encodeURIComponent(JSON.stringify(config)) + '/manifest.json')
 
                 const mainSel = document.getElementById('mainLang')
                 const transSel = document.getElementById('transLang')
@@ -1245,11 +1240,10 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${opts.preview ? '[Preview] ' : ''}${escapedName} - Stremio Addon</title>
-    <link rel="shortcut icon" href="${logo}" type="image/x-icon">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="shortcut icon" href="${logo}" type="image/jpeg">
     <style>${STYLESHEET}</style>
 </head>
-<body>
+<body data-public-base="${escapeHtml(opts.publicBaseUrl)}">
     <div class="subtitle-bg">${subtitleBgHTML}</div>
     <div class="card">
         ${githubIcon}
@@ -1278,6 +1272,13 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
     <div id="toast" class="toast">&#10003; Link copied to clipboard</div>
 
     <script>
+        function setInstallLinks(path) {
+            const url = new URL(document.body.dataset.publicBase + path)
+            installLink.href = 'stremio://' + url.host + url.pathname
+            webInstallLink.href = 'https://web.strem.io/#/addons?addon=' + encodeURIComponent(url.href)
+            copyLinkBtn.dataset.url = url.href
+        }
+
         ${script}
 
         copyLinkBtn.onclick = async () => {
@@ -1312,10 +1313,7 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
         if (typeof updateLink === 'function') {
             updateLink()
         } else {
-            const manifestPath = '/manifest.json'
-            installLink.href = 'stremio://' + window.location.host + manifestPath
-            webInstallLink.href = 'https://web.strem.io/#/addons?addon=' + encodeURIComponent(window.location.protocol + '//' + window.location.host + manifestPath)
-            copyLinkBtn.dataset.url = window.location.protocol + '//' + window.location.host + manifestPath
+            setInstallLinks('/manifest.json')
         }
     </script>
 </body>

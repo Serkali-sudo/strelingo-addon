@@ -28,6 +28,7 @@ Thumbs.db
 *~
 
 # Build outputs
+.wrangler/
 dist/
 build/
 
