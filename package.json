@@ -1,6 +1,6 @@
 {
   "name": "strelingo-addon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stremio addon (Strelingo) for dual language subtitles using OpenSubtitles",
   "main": "src/index.ts",
   "type": "module",

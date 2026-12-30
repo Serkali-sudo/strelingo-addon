@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import app from '../src/index';
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const config = encodeURIComponent(JSON.stringify({ mainLang: 'eng', transLang: 'tur' }));
 for (const [host, label] of [
     ['dev-strelingo-addon.diyobey.workers.dev', 'dev'],
@@ -15,6 +17,8 @@ for (const [host, label] of [
         assert.equal(html.includes('class="preview-badge"'), !!label);
         if (label) assert.ok(html.includes('PREVIEW · ' + label));
         const manifest = await (await app.request(base + '/manifest.json')).json();
+        assert.equal(manifest.version, version);
+        assert.ok(html.includes(`<span class="badge">v${version}</span>`));
         assert.equal(manifest.id, 'com.serhat.strelingo');
         assert.equal(manifest.name.startsWith('[Preview'), !!label);
         if (label) assert.ok(manifest.name.startsWith('[Preview · ' + label + ']'));

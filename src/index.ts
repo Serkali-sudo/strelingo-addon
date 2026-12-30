@@ -789,7 +789,7 @@ function parseSrt(srtText: string): SRTLine[] | null {
 function getManifest(addonName: string): Manifest {
     return {
         id: 'com.serhat.strelingo',
-        version: '0.1.2',
+        version: '0.2.0',
         name: addonName,
         description: 'Provides dual subtitles (main + translation) from OpenSubtitles for language learning.',
         githubUrl: 'https://github.com/Serkali-sudo/strelingo-addon',
