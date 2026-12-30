@@ -72,6 +72,19 @@ try {
         return new Response('1\n00:00:01,000 --> 00:00:03,000\n' + text + '\n\n');
     };
 
+    const config = encodeURIComponent(JSON.stringify({ mainLang: 'eng', transLang: 'tur' }));
+    const route = '/' + config + '/subtitles/movie/tt0038650.json';
+    const proxy = { ...env, EXTERNAL_URL: 'https://media.example.org/strelingo/' };
+    for (const [host, base] of [
+        [origin, proxy.EXTERNAL_URL],
+        ['https://dev-strelingo-addon.example.workers.dev', 'https://dev-strelingo-addon.example.workers.dev/']
+    ]) {
+        const response = await app.request(host + route, {}, { ...proxy, WORKER_NAME: 'strelingo-addon' });
+        const { subtitles } = await response.json() as { subtitles: { url: string }[] };
+        assert.equal(subtitles.length, 4);
+        assert.ok(subtitles.every(s => s.url.startsWith(base + 'serve-subtitles/')));
+    }
+    searches = 0;
     const first = await search();
     now += 2000;
     const second = await search('&videoSize=1000&videoHash=same');

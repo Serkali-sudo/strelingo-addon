@@ -5,6 +5,7 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "assets": { "directory": "./assets" },
   "workers_dev": false,
   "preview_urls": true,
   "observability": {

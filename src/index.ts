@@ -786,10 +786,12 @@ function parseSrt(srtText: string): SRTLine[] | null {
     }
 }
 
-function getManifest(addonName: string): Manifest {
+function getManifest(c: Context, addonName: string): Manifest {
+    const base = publicBaseUrl(c);
+    const signature = previewLabel(c) ? undefined : getEnvVar(c, 'STREMIO_ADDONS_SIGNATURE')?.trim();
     return {
         id: 'com.serhat.strelingo',
-        version: '0.2.0',
+        version: '0.2.1',
         name: addonName,
         description: 'Provides dual subtitles (main + translation) from OpenSubtitles for language learning.',
         githubUrl: 'https://github.com/Serkali-sudo/strelingo-addon',
@@ -797,17 +799,14 @@ function getManifest(addonName: string): Manifest {
         subtitleExtra: ['videoHash', 'videoSize', 'filename'],
         types: ['movie', 'series'],
         idPrefixes: ['tt', 'kitsu'],
-        logo: 'https://raw.githubusercontent.com/Serkali-sudo/strelingo-addon/refs/heads/main/assets/strelingo_icon.jpg',
-        background: 'https://raw.githubusercontent.com/Serkali-sudo/strelingo-addon/refs/heads/main/assets/strelingo_back.jpg',
+        logo: `${base}/strelingo_icon.jpg`,
+        background: `${base}/strelingo_back.jpg`,
         catalogs: [],
         behaviorHints: {
             configurable: true,
             configurationRequired: true
         },
-        stremioAddonsConfig: {
-            issuer: "https://stremio-addons.net",
-            signature: "eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4Q0JDLUhTMjU2In0..lXnuMnJQRfJhhvSjtCRgEA.Pkd-2sawfsFx8_aNwVoXJyUP8nVoOQj2oU_UiHnv0u8vFcCZQiXbFfZoPCpiXSxOK6YCadj4xw_k034_Scj-pCrwtw96gAf2zmtXT0c2K4qqLuB42kCuokwvhBkoQDix.QOZAdelTEd338sxgF4OeBQ"
-        },
+        ...(signature && { stremioAddonsConfig: { issuer: 'https://stremio-addons.net', signature } }),
         config: [
             {
                 key: 'mainLang',
@@ -897,13 +896,40 @@ app.use('*', async (c, next) => {
 // Legacy Cloudflare previews prefix the Worker name with a branch or version.
 function previewLabel(c: Context): string | undefined {
     const host = new URL(c.req.url).hostname;
-    return /^([a-z0-9-]+)-strelingo-addon\.[a-z0-9-]+\.workers\.dev$/.exec(host)?.[1];
+    const worker = (getEnvVar(c, 'WORKER_NAME') || 'strelingo-addon').toLowerCase();
+    const name = /^([a-z0-9-]+)\.[a-z0-9-]+\.workers\.dev$/.exec(host)?.[1];
+    if (!name?.endsWith('-' + worker)) return;
+    return name.slice(0, -(worker.length + 1)) || undefined;
+}
+
+// A reverse proxy can expose a different origin and strip a path prefix.
+// Legacy previews inherit production variables but must keep their own links.
+function publicBaseUrl(c: Context): string {
+    const external = getEnvVar(c, 'EXTERNAL_URL')?.trim();
+    if (!external || previewLabel(c)) return new URL(c.req.url).origin;
+    const url = new URL(external);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error('EXTERNAL_URL must be an HTTP(S) base URL without credentials, query or fragment');
+    }
+    return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
+// Wrangler serves these two files as static assets. Node and Vercel use
+// the same public paths and read only the packaged images.
+for (const file of ['strelingo_icon.jpg', 'strelingo_back.jpg']) {
+    app.get('/' + file, async (c) => {
+        const image = await fs.readFile(path.join(process.cwd(), 'assets', file));
+        return c.body(new Uint8Array(image), 200, {
+            'Content-Type': 'image/jpeg',
+            'Cache-Control': 'public, max-age=86400'
+        });
+    });
 }
 
 function stremioManifest(c: Context): Manifest {
     const label = previewLabel(c);
     const name = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    return getManifest(label ? `[Preview · ${label}] ${name}` : name);
+    return getManifest(c, label ? `[Preview · ${label}] ${name}` : name);
 }
 
 // Manifest route handlers
@@ -961,19 +987,19 @@ app.get('/:config/manifest.json', (c) => {
 // rendered HTML is identical for everyone and safe for the "cache" setting
 // in wrangler.jsonc to cache normally.
 
-app.get('/', (c) => {
-    const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    const manifest = getManifest(addonName);
-    const hasConfig = !!(manifest.config || []).length;
-    if (hasConfig) {
-        return c.redirect('/configure');
-    }
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
-});
+app.get('/', (c) => c.redirect(`${publicBaseUrl(c)}/configure`));
+
+function configurationPage(c: Context, manifest: Manifest) {
+    return c.html(landingTemplate(manifest, {
+        browserLangMap: browserLanguageMap,
+        preview: previewLabel(c),
+        publicBaseUrl: publicBaseUrl(c)
+    }));
+}
 
 app.get('/configure', (c) => {
     const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    const manifest = getManifest(addonName);
+    const manifest = getManifest(c, addonName);
     if (manifest.config) {
         manifest.config = manifest.config.map(item => {
             if (item.key === 'transLang') {
@@ -982,13 +1008,13 @@ app.get('/configure', (c) => {
             return item;
         });
     }
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
+    return configurationPage(c, manifest);
 });
 
 app.get('/:config/configure', (c) => {
     const configParam = c.req.param('config');
     const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
-    const manifest = getManifest(addonName);
+    const manifest = getManifest(c, addonName);
 
     let configObj: any = {};
     if (configParam) {
@@ -1021,7 +1047,7 @@ app.get('/:config/configure', (c) => {
         manifest.name = `${manifest.name} (${mainLangCode}+${transLangCode})`;
     }
 
-    return c.html(landingTemplate(manifest, { browserLangMap: browserLanguageMap, preview: previewLabel(c) }));
+    return configurationPage(c, manifest);
 });
 
 app.get('/:config', (c) => {
@@ -1029,7 +1055,7 @@ app.get('/:config', (c) => {
     if (configParam.endsWith('.json') || configParam === 'configure' || configParam === 'subtitles') {
         return c.notFound();
     }
-    return c.redirect(`/${configParam}/configure`);
+    return c.redirect(`${publicBaseUrl(c)}/${encodeURIComponent(configParam)}/configure`);
 });
 
 app.get('/subtitles/:filename', async (c) => {
@@ -1449,7 +1475,7 @@ async function findExistingStoredSubtitleUrl(
 
     const localStorageDir = getEnvVar(c, 'LOCAL_STORAGE_DIR');
     if (localStorageDir) {
-        const externalUrl = getEnvVar(c, 'EXTERNAL_URL') || `${new URL(c.req.url).protocol}//${new URL(c.req.url).host}`;
+        const externalUrl = publicBaseUrl(c);
         const existingLocalUrl = await getExistingLocalSubtitleUrl(localStorageDir, fileName, externalUrl);
         if (existingLocalUrl) return { url: existingLocalUrl, suffix: '-local' };
     }
@@ -1486,7 +1512,7 @@ async function storeMergedSubtitle(
 
     const localStorageDir = getEnvVar(c, 'LOCAL_STORAGE_DIR');
     if (localStorageDir) {
-        const externalUrl = getEnvVar(c, 'EXTERNAL_URL') || `${new URL(c.req.url).protocol}//${new URL(c.req.url).host}`;
+        const externalUrl = publicBaseUrl(c);
         try {
             await fs.mkdir(localStorageDir, { recursive: true });
 
@@ -1728,6 +1754,7 @@ async function handleSubtitlesRequest(c: any) {
         // Round down so the original 30-day lifetime is never extended.
         const now = Math.floor(Date.now() / 1000);
         const exp = now + PAYLOAD_TTL_SECONDS - (directServingEnabled ? now % DAY_SECONDS : 0);
+        const workerUrl = lazyServingEnabled ? publicBaseUrl(c) : undefined;
         const finalSubtitles = [];
         const usedTransUrls = new Set();
 
@@ -1745,9 +1772,7 @@ async function handleSubtitlesRequest(c: any) {
             const storagePath = buildSubtitleStoragePath(type, imdbId, season, episode, mainLang, transLang, version, outputOptions);
             const s3Key = buildS3SubtitleKey(getEnvVar(c, 'S3_PREFIX') || '', storagePath);
 
-            if (lazyServingEnabled) {
-                const workerUrl = (getEnvVar(c, 'EXTERNAL_URL') || `${new URL(c.req.url).protocol}//${new URL(c.req.url).host}`).replace(/\/+$/g, '');
-
+            if (workerUrl) {
                 const paramsObj = {
                     mainUrl: selectedMainSubInfo.url,
                     mainFormat: selectedMainSubInfo.format || 'srt',
