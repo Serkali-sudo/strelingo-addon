@@ -408,48 +408,6 @@ function stripJsonExtension(str: string | undefined): string {
     return str;
 }
 
-function makeCacheKey(url: string): Request | null {
-    try {
-        const normalizedUrl = new URL(url);
-        normalizedUrl.pathname = normalizedUrl.pathname.replace(/\.json(?=[\/]|$)/gi, '');
-        return new Request(normalizedUrl.toString(), { method: 'GET' });
-    } catch {
-        return null;
-    }
-}
-
-// Workers extends the standard CacheStorage interface with a default cache.
-function workerCache(): Cache | undefined {
-    if (typeof caches === 'undefined') return undefined;
-    return (caches as CacheStorage & { default?: Cache }).default;
-}
-
-async function getCachedResponse(cacheKey: Request | null): Promise<Response | null> {
-    if (!cacheKey) return null;
-    try {
-        return (await workerCache()?.match(cacheKey)) ?? null;
-    } catch (e: any) {
-        console.warn("Cache read error:", e.message);
-        return null;
-    }
-}
-
-function putCachedResponse(cacheKey: Request | null, response: Response, executionCtx?: any): void {
-    if (!cacheKey) return;
-    try {
-        const cache = workerCache();
-        if (!cache) return;
-        const putPromise = cache.put(cacheKey, response.clone());
-        if (executionCtx?.waitUntil) {
-            executionCtx.waitUntil(putPromise);
-        } else {
-            putPromise.catch((e: any) => console.warn("Cache write error:", e.message));
-        }
-    } catch (e: any) {
-        console.warn("Cache write error:", e.message);
-    }
-}
-
 interface ResolvedVideoId {
     imdbid?: string;
     season?: string;
@@ -518,8 +476,11 @@ async function fetchAllSubtitles(
             fetch(apiUrl, {
                 signal: AbortSignal.timeout(23000)
             }).then(async res => {
+                if (res.status === 404) return { subtitles: [] };
                 if (!res.ok) throw new Error(`OpenSubtitles API responded with ${res.status}`);
-                return await res.json() as any;
+                const data = await res.json() as any;
+                if (!Array.isArray(data?.subtitles)) throw new Error('Invalid OpenSubtitles response');
+                return data;
             })
         );
     } else {
@@ -579,7 +540,8 @@ async function fetchAllSubtitles(
         if (needsJapanese) parts.push(`Buta-no-subs: ${butaCount}`);
         console.log(`[sources] ${parts.join(', ')}`);
 
-        return allSubtitles.length > 0 ? allSubtitles : null;
+        // Reserve null for a failed lookup so a genuine empty list can be cached briefly.
+        return allSubtitles;
 
     } catch (error: any) {
         console.error('[sources] fetch failed:', error.message);
@@ -925,6 +887,12 @@ function toStremioSafeConfig(config?: Manifest['config']): Manifest['config'] {
 const app = new Hono();
 
 app.use('*', cors());
+// Workers Cache omits the host by default. The preview badge, manifest
+// name and absolute download URLs depend on the incoming host.
+app.use('*', async (c, next) => {
+    c.header('Vary', 'Host');
+    await next();
+});
 
 // Legacy Cloudflare previews prefix the Worker name with a branch or version.
 function previewLabel(c: Context): string | undefined {
@@ -1083,7 +1051,8 @@ app.get('/subtitles/:filename', async (c) => {
     }
 });
 
-const PAYLOAD_TTL_SECONDS = 30 * 24 * 60 * 60;
+const DAY_SECONDS = 86400;
+const PAYLOAD_TTL_SECONDS = 30 * DAY_SECONDS;
 const MAX_SIGNED_PAYLOAD_LENGTH = 4096;
 const SUPPORTED_SUBTITLE_FORMATS = new Set(['srt', 'sub', 'vtt', 'ssa', 'ass', 'sbv', 'smi', 'lrc', 'dfxp', 'ttml']);
 
@@ -1129,7 +1098,7 @@ function timingSafeEqualString(a: string, b: string): boolean {
     return diff === 0;
 }
 
-async function createSignedSubtitlePayload(c: any, payload: Omit<LazySubtitlePayload, 'v' | 'exp'>): Promise<string | null> {
+async function createSignedSubtitlePayload(c: any, exp: number, payload: Omit<LazySubtitlePayload, 'v' | 'exp'>): Promise<string | null> {
     const secret = getPayloadSigningSecret(c);
     if (!secret || secret.length < 16) {
         console.warn('No sufficiently strong subtitle payload signing secret configured. Set SUBTITLE_PAYLOAD_SECRET to enable lazy subtitle serving.');
@@ -1138,7 +1107,7 @@ async function createSignedSubtitlePayload(c: any, payload: Omit<LazySubtitlePay
 
     const fullPayload: LazySubtitlePayload = {
         v: 1,
-        exp: Math.floor(Date.now() / 1000) + PAYLOAD_TTL_SECONDS,
+        exp,
         ...payload
     };
     try {
@@ -1554,7 +1523,7 @@ async function buildMergedSubtitle(params: LazySubtitlePayload): Promise<string>
     const transParsed = parseSrt(transSubContent);
     if (!transParsed) throw new Error("Failed to parse translation subtitle");
 
-    console.log(`[serve] merging main=${params.mainUrl} trans=${params.transUrl}`);
+    console.log('[serve] merging subtitles');
 
     const mergedParsed = mergeSubtitlesByTime(mainParsed, transParsed);
     if (!mergedParsed || mergedParsed.length === 0) throw new Error("Failed to merge subtitles");
@@ -1565,25 +1534,22 @@ async function buildMergedSubtitle(params: LazySubtitlePayload): Promise<string>
     return subtitleContent;
 }
 
+function emptySearch(c: Context) {
+    return c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60, must-revalidate' });
+}
+
+// A 200 with an empty list would replace the last good response on refresh.
+// A 503 lets Workers Cache apply stale-if-error if a good response exists.
+function unavailableSearch(c: Context) {
+    return c.json({ subtitles: [], cacheMaxAge: 0 }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '60' });
+}
+
 async function handleSubtitlesRequest(c: any) {
     const configParam = c.req.param('config');
     const type = c.req.param('type');
 
     const id = stripJsonExtension(c.req.param('idAndMaybeJson') || c.req.param('id'));
     const extraParam = stripJsonExtension(c.req.param('extraAndMaybeJson') || c.req.param('extra'));
-
-    const cacheKey = configParam ? makeCacheKey(c.req.url) : null;
-    const cachedSearch = await getCachedResponse(cacheKey);
-    if (cachedSearch) {
-        console.log(`[request] ${type} ${id} — cache hit`);
-        return cachedSearch;
-    }
-
-    let browserLanguageCode = 'eng';
-    const acceptLang = c.req.header('accept-language');
-    if (acceptLang) {
-        browserLanguageCode = extractBrowserLanguageFromHeader(acceptLang);
-    }
 
     let configObj: any = {};
     if (configParam) {
@@ -1595,19 +1561,19 @@ async function handleSubtitlesRequest(c: any) {
     }
 
     const outputOptions = getSubtitleOutputOptions(configObj);
-    const mainLangRaw = configObj.mainLang || 'English [eng]';
-    const transLangRaw = configObj.transLang || `${languageMap[browserLanguageCode as keyof typeof languageMap]} [${browserLanguageCode}]`;
-
-    const mainLang = parseLangCode(mainLangRaw);
-    const transLang = parseLangCode(transLangRaw);
+    // Only negotiate (and split cache entries by) language when the user
+    // hasn't explicitly chosen a translation language.
+    if (!configObj.transLang) c.header('Vary', 'Accept-Language', { append: true });
+    const mainLang = parseLangCode(configObj.mainLang || 'English [eng]');
+    const transLang = configObj.transLang
+        ? parseLangCode(configObj.transLang)
+        : extractBrowserLanguageFromHeader(c.req.header('accept-language'));
 
     console.log(`[request] ${type} ${id} — main=${mainLang}, trans=${transLang}`);
 
     if (mainLang === transLang) {
         console.log(`[request] aborted: main and translation language are the same (${mainLang})`);
-        const res = c.json({ subtitles: [], cacheMaxAge: 3600 }, 200, { 'Cache-Control': 'public, max-age=3600' });
-        putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-        return res;
+        return c.json({ subtitles: [], cacheMaxAge: 3600 }, 200, { 'Cache-Control': 'public, max-age=3600' });
     }
 
     let imdbId = id;
@@ -1619,9 +1585,7 @@ async function handleSubtitlesRequest(c: any) {
         const resolved = resolveKitsuId(id);
         if (!resolved) {
             console.log(`[request] could not resolve Kitsu id ${id}`);
-            const res = c.json({ subtitles: [] }, 200, { 'Cache-Control': 'public, max-age=60' });
-            putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-            return res;
+            return emptySearch(c);
         }
         // buta-no-subs queries by the native Kitsu ID; OpenSubtitles needs the mapped IMDb ID.
         butaId = resolved.butaId;
@@ -1640,9 +1604,7 @@ async function handleSubtitlesRequest(c: any) {
 
     if (!imdbId || !imdbId.startsWith('tt')) {
         console.log(`[request] no valid IMDb id (${id})`);
-        const res = c.json({ subtitles: [] }, 200, { 'Cache-Control': 'public, max-age=60' });
-        putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-        return res;
+        return emptySearch(c);
     }
 
     const baseSearchParams: any = {
@@ -1670,9 +1632,9 @@ async function handleSubtitlesRequest(c: any) {
     try {
         const needsJapanese = mainLang === 'jpn' || transLang === 'jpn';
 
-        // Built-in OpenSubtitles/Buta-no-subs results; null (error/none) is treated
-        // as empty so optional providers can still satisfy the request on their own.
-        let allSubtitles: any[] = (await fetchAllSubtitles(baseSearchParams, type, videoParams, needsJapanese)) || [];
+        // Give fallback providers a chance even when the default lookup fails.
+        const defaults = await fetchAllSubtitles(baseSearchParams, type, videoParams, needsJapanese);
+        let allSubtitles = defaults ?? [];
 
         // Optional, API-key providers (Wyzie / SubSource). Query only the specific
         // languages passed in (so we never waste API credit on a language the
@@ -1718,18 +1680,9 @@ async function handleSubtitlesRequest(c: any) {
 
         console.log(`[filter] main ${mainLang}: ${mainSubInfoList?.length ?? 0}, trans ${transLang}: ${transSubInfoList?.length ?? 0}`);
 
-        if (!mainSubInfoList || mainSubInfoList.length === 0) {
-            console.log(`[result] no ${mainLang} (main) subtitles — returning empty`);
-            const res = c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60' });
-            putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-            return res;
-        }
-
-        if (!transSubInfoList || transSubInfoList.length === 0) {
-            console.log(`[result] no ${transLang} (trans) subtitles — returning empty`);
-            const res = c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60' });
-            putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-            return res;
+        if (!mainSubInfoList?.length || !transSubInfoList?.length) {
+            console.log('[result] missing one or both subtitle languages');
+            return defaults === null ? unavailableSearch(c) : emptySearch(c);
         }
 
         // No re-ranking: use each source's own order as returned (OpenSubtitles
@@ -1766,13 +1719,15 @@ async function handleSubtitlesRequest(c: any) {
 
         if (!selectedMainSubInfo || (!lazyServingEnabled && !mainParsed)) {
             console.log('[result] no usable main subtitle — returning empty');
-            const res = c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60' });
-            putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-            return res;
+            return emptySearch(c);
         }
 
         console.log(`[main] selected ${selectedMainSubInfo.releaseName} (id=${selectedMainSubInfo.id})`);
 
+        // Identical direct links share a Workers Cache entry throughout a UTC day.
+        // Round down so the original 30-day lifetime is never extended.
+        const now = Math.floor(Date.now() / 1000);
+        const exp = now + PAYLOAD_TTL_SECONDS - (directServingEnabled ? now % DAY_SECONDS : 0);
         const finalSubtitles = [];
         const usedTransUrls = new Set();
 
@@ -1810,7 +1765,7 @@ async function handleSubtitlesRequest(c: any) {
                     episode: (selectedMainSubInfo.episode || transSubInfo.episode || (type === 'series' ? episode : undefined))
                 };
 
-                const signedToken = await createSignedSubtitlePayload(c, paramsObj);
+                const signedToken = await createSignedSubtitlePayload(c, exp, paramsObj);
                 if (!signedToken) {
                     console.warn(`[serve] failed to sign lazy payload v${version}, skipping`);
                     continue;
@@ -1858,35 +1813,75 @@ async function handleSubtitlesRequest(c: any) {
 
         console.log(`[result] returning ${finalSubtitles.length} merged subtitle(s)`);
 
-        const successResponse = c.json({
+        if (!finalSubtitles.length) {
+            return emptySearch(c);
+        }
+        // Workers Cache already keys by the full path, including video metadata.
+        // s-maxage disables stale-while-revalidate on Cloudflare.
+        return c.json({
             subtitles: finalSubtitles,
             cacheMaxAge: 6 * 3600,
             staleRevalidate: 24 * 3600
         }, 200, {
-            'Cache-Control': 'public, max-age=21600, s-maxage=21600, stale-while-revalidate=86400',
+            'Cache-Control': optionalEnabled
+                ? 'private, max-age=21600, must-revalidate'
+                : 'public, max-age=21600, stale-while-revalidate=86400, stale-if-error=86400',
         });
-        putCachedResponse(cacheKey, successResponse, getOptionalExecutionCtx(c));
-        return successResponse;
 
     } catch (e: any) {
         console.error('[error] subtitle handler:', e.message);
-        const res = c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60' });
-        putCachedResponse(cacheKey, res, getOptionalExecutionCtx(c));
-        return res;
+        return unavailableSearch(c);
     }
+}
+
+// The outer Workers Cache handles identical URLs. On a miss a verified
+// direct link can reuse the same merge across different expiry dates or
+// list positions. Never put signed tokens or provider credentials in keys.
+async function directMergeCache(c: Context, params: LazySubtitlePayload) {
+    if (typeof caches === 'undefined' || params.storageFileName || params.s3Key ||
+        params.mainApiKey || params.transApiKey) return;
+    try {
+        const inputs = JSON.stringify({ ...params, exp: undefined });
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inputs));
+        const version = c.env?.CF_VERSION_METADATA?.id ?? 'local';
+        const key = new Request(new URL(`/_merged/${version}/${encodeBytesBase64Url(digest)}`, c.req.url));
+        const cache = await caches.open('strelingo-merged');
+        const hit = await cache.match(key);
+        const until = Date.parse(hit?.headers.get('Expires') ?? '');
+        if (hit?.body && until > Date.now()) return { body: hit.body, until };
+        return { cache, key };
+    } catch {
+        console.warn('[serve] cache unavailable');
+    }
+}
+
+async function saveMerge(cache: Cache, key: Request, text: string, until: number) {
+    try {
+        await cache.put(key, new Response(text, {
+            headers: { 'Cache-Control': `public, max-age=${DAY_SECONDS}`, 'Expires': new Date(until).toUTCString() }
+        }));
+    } catch {
+        console.warn('[serve] cache write failed');
+    }
+}
+
+// Each caller must present a valid token. A newly signed link cannot
+// extend the cached file's lifetime, or vice versa.
+function subtitleResponse(c: Context, params: LazySubtitlePayload, body: string | ReadableStream, until: number) {
+    const seconds = Math.floor((Math.min(params.exp * 1000, until) - Date.now()) / 1000);
+    const format = params.outputOptions?.subtitleFormat ?? 'srt';
+    const scope = params.mainApiKey || params.transApiKey ? 'private' : 'public';
+    return c.body(body, 200, {
+        'Content-Type': subtitleContentType('subtitle.' + format),
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': seconds > 0 ? `${scope}, max-age=${seconds}, must-revalidate` : 'no-store'
+    });
 }
 
 app.get('/serve-subtitles/:token/:filename', async (c) => {
     const token = c.req.param('token');
     if (!token) {
         return c.text('Missing signed subtitle payload', 400);
-    }
-
-    const cacheKey = makeCacheKey(c.req.url);
-    const cachedResponse = await getCachedResponse(cacheKey);
-    if (cachedResponse) {
-        console.log('[serve] cache hit');
-        return cachedResponse;
     }
 
     try {
@@ -1900,6 +1895,11 @@ app.get('/serve-subtitles/:token/:filename', async (c) => {
             }
         }
 
+        const entry = await directMergeCache(c, params);
+        if (entry?.body) {
+            console.log('[serve] cached merge');
+            return subtitleResponse(c, params, entry.body, entry.until);
+        }
         const subtitleContent = await buildMergedSubtitle(params);
 
         if (storageFileName && s3Key) {
@@ -1909,19 +1909,16 @@ app.get('/serve-subtitles/:token/:filename', async (c) => {
             }
         }
 
-        const response = c.body(subtitleContent, 200, {
-            'Content-Type': subtitleContentType(getSubtitleOutputOptions(params.outputOptions).subtitleFormat === 'ass' ? 'subtitle.ass' : 'subtitle.srt'),
-            'Access-Control-Allow-Origin': '*',
-            'Cache-Control': 'public, max-age=86400'
-        });
-
-        putCachedResponse(cacheKey, response, getOptionalExecutionCtx(c));
-
-        return response;
+        const until = Date.now() + DAY_SECONDS * 1000;
+        if (entry) {
+            const write = saveMerge(entry.cache, entry.key, subtitleContent, until);
+            getOptionalExecutionCtx(c)?.waitUntil?.(write);
+        }
+        return subtitleResponse(c, params, subtitleContent, until);
 
     } catch (e: any) {
         console.error(`[serve] failed: ${e.message}`);
-        return c.text(`Subtitle serving failed: ${e.message}`, e.status || 500);
+        return c.text(`Subtitle serving failed: ${e.message}`, e.status || 500, { 'Cache-Control': 'no-store' });
     }
 });
 
