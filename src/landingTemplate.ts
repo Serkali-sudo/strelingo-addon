@@ -623,51 +623,6 @@ body::after {
     height: 11px;
 }
 
-.multiselect {
-    width: 100%;
-}
-
-.ms-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.ms-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 11px;
-    font-size: 12.5px;
-    font-weight: 500;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    color: var(--text-dim);
-    cursor: pointer;
-    transition: all 0.15s ease;
-    user-select: none;
-}
-
-.ms-chip:hover {
-    border-color: rgba(138, 90, 171, 0.5);
-    color: var(--text);
-}
-
-.ms-chip input[type="checkbox"] {
-    accent-color: var(--accent);
-    width: 14px;
-    height: 14px;
-    margin: 0;
-    cursor: pointer;
-}
-
-.ms-chip:has(input:checked) {
-    background: rgba(138, 90, 171, 0.18);
-    border-color: var(--accent);
-    color: var(--text);
-}
-
 .actions {
     display: flex;
     gap: 10px;
@@ -828,7 +783,7 @@ export interface Manifest {
     };
     config?: Array<{
         key: string;
-        type: 'text' | 'number' | 'password' | 'checkbox' | 'select' | 'multiselect' | 'color';
+        type: 'text' | 'number' | 'password' | 'checkbox' | 'select' | 'color';
         title: string;
         required?: boolean;
         default?: string;
@@ -984,23 +939,6 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
                     </div>
                     ${helpHTML}
                 </div>`;
-            } else if (elem.type === 'multiselect') {
-                const selections = normalizeOptions(elem.options);
-                const selectedSet = new Set(String(elem.default || '').split(',').map(s => s.trim()).filter(Boolean));
-                let chipsHTML = '';
-                selections.forEach((el: any) => {
-                    const isChecked = selectedSet.has(el.value) ? ' checked' : '';
-                    chipsHTML += `<label class="ms-chip"><input type="checkbox" value="${escapeHtml(el.value)}"${isChecked}/><span>${escapeHtml(el.label)}</span></label>`;
-                });
-                options += `
-                <div class="form-group">
-                    <label>${elem.title}</label>
-                    <div class="multiselect" data-key="${key}">
-                        <input type="hidden" id="${key}" name="${key}" value="${escapeHtml([...selectedSet].join(','))}">
-                        <div class="ms-options">${chipsHTML}</div>
-                    </div>
-                    ${helpHTML}
-                </div>`;
             }
         });
         if (collapsibleOpen) options += `</div>`;
@@ -1073,20 +1011,6 @@ export default function landingTemplate(manifest: Manifest, opts: LandingTemplat
                 document.querySelectorAll('.custom-select-wrapper').forEach(w => {
                     w.querySelector('.custom-select-trigger').classList.remove('active');
                     w.querySelector('.custom-select-options').classList.remove('open');
-                });
-            });
-
-            // Multi-select chips (e.g. Wyzie sources): collect checked values into
-            // the single comma-separated hidden input that FormData submits.
-            document.querySelectorAll('.multiselect').forEach(ms => {
-                const hiddenInput = ms.querySelector('input[type="hidden"]');
-                const boxes = ms.querySelectorAll('.ms-options input[type="checkbox"]');
-                boxes.forEach(box => {
-                    box.addEventListener('change', () => {
-                        const selected = Array.from(boxes).filter(b => b.checked).map(b => b.value);
-                        hiddenInput.value = selected.join(',');
-                        hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
-                    });
                 });
             });
 

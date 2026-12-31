@@ -23,18 +23,16 @@ import {
     type SubtitleOutputOptions
 } from './subtitleOutput';
 import {
-    OPTIONAL_PROVIDERS,
-    WYZIE_SOURCES,
-    fetchOptionalProviderSubtitles,
-    hasAnyOptionalProvider,
-    parseOptionalProviderConfig,
-    resolveRequestedLangs,
-    type ProviderSub
+    SUBSOURCE,
+    fetchSubsource,
+    parseSubsourceConfig
 } from './providers';
 import {
     mergeSubtitlesByTime,
+    sanitizeSubtitleText,
     type SubtitleCandidate
 } from './subtitleMatching';
+import { selectMovieReleases, isPartial, fitsDuration, discNumber } from './subtitleSelection';
 
 // Cache for dynamically resolved languages map
 const languageMap = {
@@ -79,7 +77,7 @@ const browserLanguageMap: Record<string, string> = {
 const languageOptions = Object.entries(languageMap).map(([code, name]) => `${name} [${code}]`);
 
 interface SubtitleInfo extends SubtitleCandidate {
-    // Optional metadata for the API-key providers (see src/providers.ts),
+    // Optional metadata for SubSource (see src/providers.ts),
     // carried through to download time. Built-in OpenSubtitles subs leave these unset.
     provider?: string;
     apiKey?: string;
@@ -104,11 +102,14 @@ interface LazySubtitlePayload {
     transUrl: string;
     transFormat: string;
     transLang: string;
+    // Optional OpenSubtitles reserves, covered by the same signature as the primary pair.
+    mainReserve?: string;
+    transReserve?: string;
     // Optional so previously issued SRT URLs remain valid.
     outputOptions?: SubtitleOutputOptions;
     storageFileName?: string;
     s3Key?: string;
-    // Optional download-time hints for API-key providers (SubSource zips).
+    // Optional download-time hints for SubSource ZIP files.
     mainApiKey?: string;
     transApiKey?: string;
     season?: string;
@@ -549,11 +550,16 @@ async function fetchAllSubtitles(
     }
 }
 
-function filterSubtitlesByLanguage(allSubtitles: any[] | null, languageId: string): SubtitleInfo[] | null {
+function filterSubtitlesByLanguage(allSubtitles: any[] | null, languageId: string, movieFilename?: string): SubtitleInfo[] | null {
     if (!allSubtitles) return null;
 
     const codesToMatch = getLanguageAliases(languageId);
-    const langSubs = allSubtitles.filter(sub => codesToMatch.includes(sub.lang));
+    let langSubs = allSubtitles.filter(sub => codesToMatch.includes(sub?.lang) && isSafeSubtitleUrl(sub.url));
+    // Some results marked as traditional Chinese have explicitly simplified filenames.
+    if (languageId === 'zht') {
+        langSubs = langSubs.filter(sub => !/(?:^|[^a-z])(?:chs|zh[-_.]cn|simplified)(?:$|[^a-z])/i.test(sub.subtitleFileName));
+    }
+    if (movieFilename !== undefined) langSubs = selectMovieReleases(langSubs, movieFilename);
 
     if (langSubs.length === 0) {
         return null;
@@ -694,7 +700,9 @@ async function fetchSubtitleContent(
         let subtitleText = await decodeSubtitleBuffer(buffer, languageCode);
         if (!subtitleText) {
             console.warn(`[content] decode/validation failed (wrong language or encoding)`);
-            return null;
+            // Empty content can use a different release. Keep network failures
+            // distinct so a rate limit does not trigger another download.
+            return '';
         }
 
         if (sourceFormat.toLowerCase() !== 'srt') {
@@ -741,45 +749,16 @@ function formatSrt(subtitleArray: SRTLine[]): string | null {
 
 // Parses SRT text into an array of objects
 function parseSrt(srtText: string): SRTLine[] | null {
-    if (!srtText || typeof srtText !== 'string') {
-        console.error("Invalid input to parseSrt: not a string or empty.");
-        return null;
-    }
+    if (!srtText) return null;
     try {
-        const parser = new SRTParser2();
-        if (srtText.charCodeAt(0) === 0xFEFF) {
-            srtText = srtText.substring(1);
-        }
-        srtText = srtText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-
-        let subtitles = parser.fromSrt(srtText);
-
-        if (!Array.isArray(subtitles)) {
-            console.error("Parsing did not return an array.");
-            return null;
-        }
-
-        const adKeywords = ["OpenSubtitles.org", "OpenSubtitles.com", "osdb.link"];
-        const originalCount = subtitles.length;
-        subtitles = subtitles.filter(sub =>
-            !adKeywords.some(keyword => sub.text.includes(keyword))
+        // The parser trims each cue and normalizes BOM and line endings.
+        // Some releases start with blank placeholders for untranslated dialogue.
+        const subtitles = new SRTParser2().fromSrt(srtText).filter(cue =>
+            cue.text && cue.endSeconds > cue.startSeconds &&
+            !/opensubtitles\.(?:org|com)|osdb\.link/i.test(cue.text)
         );
-
-        if (originalCount > subtitles.length) {
-            console.log(`[adblock] removed ${originalCount - subtitles.length} ad line(s)`);
-        }
-
-        if (subtitles.length === 0 && srtText.trim().length > 0) {
-            console.warn("[parse] empty result despite non-empty input");
-            return null;
-        }
-
-        if (subtitles.length > 0 && (!subtitles[0].startTime || !subtitles[0].text)) {
-            console.warn("[parse] invalid structure (missing startTime or text)");
-            return null;
-        }
-
-        return subtitles;
+        // A track containing only annotations would silently yield a monolingual merge.
+        return subtitles.some(cue => sanitizeSubtitleText(cue.text)) ? subtitles : null;
     } catch (error: any) {
         console.error('Error parsing SRT:', error.message);
         return null;
@@ -791,7 +770,7 @@ function getManifest(c: Context, addonName: string): Manifest {
     const signature = previewLabel(c) ? undefined : getEnvVar(c, 'STREMIO_ADDONS_SIGNATURE')?.trim();
     return {
         id: 'com.serhat.strelingo',
-        version: '0.3.0',
+        version: '0.3.1',
         name: addonName,
         description: 'Provides dual subtitles (main + translation) from OpenSubtitles for language learning.',
         githubUrl: 'https://github.com/Serkali-sudo/strelingo-addon',
@@ -825,45 +804,28 @@ function getManifest(c: Context, addonName: string): Manifest {
                 default: 'English [eng]'
             },
             ...subtitleOutputConfig,
-            // Optional, API-key subtitle providers. All optional — leave a field
-            // blank to keep that provider disabled. The two sources above are the
-            // built-in defaults and are unaffected by these.
             {
-                key: OPTIONAL_PROVIDERS.wyzie.key,
+                section: 'SubSource (optional)',
+                key: SUBSOURCE.apiKey.key,
                 type: 'password',
-                title: OPTIONAL_PROVIDERS.wyzie.title,
-                description: OPTIONAL_PROVIDERS.wyzie.help,
-                section: 'Optional Providers (API key required)',
-                link: { label: 'Get key', url: OPTIONAL_PROVIDERS.wyzie.getKeyUrl }
+                title: SUBSOURCE.apiKey.title,
+                description: SUBSOURCE.apiKey.help,
+                link: { label: 'Get key', url: SUBSOURCE.apiKey.getKeyUrl }
             },
             {
-                key: OPTIONAL_PROVIDERS.wyzie.sourcesKey,
-                type: 'multiselect',
-                title: OPTIONAL_PROVIDERS.wyzie.sourcesTitle,
-                description: OPTIONAL_PROVIDERS.wyzie.sourcesHelp,
-                options: WYZIE_SOURCES.map(s => ({ ...s }))
-            },
-            {
-                key: OPTIONAL_PROVIDERS.subsource.key,
-                type: 'password',
-                title: OPTIONAL_PROVIDERS.subsource.title,
-                description: OPTIONAL_PROVIDERS.subsource.help,
-                link: { label: 'Get key', url: OPTIONAL_PROVIDERS.subsource.getKeyUrl }
-            },
-            {
-                key: OPTIONAL_PROVIDERS.mode.key,
+                key: SUBSOURCE.mode.key,
                 type: 'select',
-                title: OPTIONAL_PROVIDERS.mode.title,
-                options: [...OPTIONAL_PROVIDERS.mode.options],
-                description: OPTIONAL_PROVIDERS.mode.help,
-                default: OPTIONAL_PROVIDERS.mode.options[0]
+                title: SUBSOURCE.mode.title,
+                options: [...SUBSOURCE.mode.options],
+                description: SUBSOURCE.mode.help,
+                default: SUBSOURCE.mode.options[0]
             }
         ]
     };
 }
 
 // Stremio's manifest config schema only knows text/number/password/checkbox/select.
-// Map our custom multiselect/color to text and drop the page-only `description`/`section`
+// Map color to text and drop the page-only `description`/`section`
 // fields so the served manifest.json stays valid; the /configure HTML page renders
 // the full rich config separately.
 function toStremioSafeConfig(config?: Manifest['config']): Manifest['config'] {
@@ -871,10 +833,7 @@ function toStremioSafeConfig(config?: Manifest['config']): Manifest['config'] {
     return config.map(item => {
         const { description, section, link, min, max, step, ...rest } = item as any;
         const safe: any = { ...rest };
-        if (safe.type === 'multiselect') {
-            safe.type = 'text';
-            delete safe.options;
-        } else if (safe.type === 'color') {
+        if (safe.type === 'color') {
             safe.type = 'text';
         } else if (Array.isArray(safe.options)) {
             safe.options = safe.options.map((o: any) => (typeof o === 'string' ? o : o.value));
@@ -932,6 +891,26 @@ function stremioManifest(c: Context): Manifest {
     return getManifest(c, label ? `[Preview · ${label}] ${name}` : name);
 }
 
+// Existing install URLs can still contain keys for retired providers.
+// Determine cache privacy independently of which providers we query.
+function readInstallConfig(c: Context) {
+    const raw = c.req.param('config');
+    let config: Record<string, any> = {};
+    if (raw) {
+        try {
+            // Hono already decodes normal paths. Also accept double-encoded configs.
+            const parsed = JSON.parse(raw.startsWith('{') ? raw : decodeURIComponent(raw));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed;
+        } catch {
+            // Parser errors can include credentials from the URL.
+            console.warn('[request] invalid install configuration');
+            return { config, privateUrl: true };
+        }
+    }
+    const privateUrl = Object.keys(config).some(key => /ApiKey$/i.test(key) && config[key]);
+    return { config, privateUrl };
+}
+
 // Manifest route handlers
 app.get('/manifest.json', (c) => {
     const manifest = stremioManifest(c);
@@ -940,17 +919,9 @@ app.get('/manifest.json', (c) => {
 });
 
 app.get('/:config/manifest.json', (c) => {
-    const configParam = c.req.param('config');
+    const { config: configObj, privateUrl } = readInstallConfig(c);
+    if (privateUrl) c.header('Cache-Control', 'no-store');
     const manifest = stremioManifest(c);
-
-    let configObj: any = {};
-    if (configParam) {
-        try {
-            configObj = JSON.parse(decodeURIComponent(configParam));
-        } catch (e) {
-            console.error("Failed to parse config from manifest URL:", e);
-        }
-    }
 
     if (manifest.config) {
         manifest.config = manifest.config.map(item => {
@@ -1012,18 +983,10 @@ app.get('/configure', (c) => {
 });
 
 app.get('/:config/configure', (c) => {
-    const configParam = c.req.param('config');
+    const { config: configObj, privateUrl } = readInstallConfig(c);
+    if (privateUrl) c.header('Cache-Control', 'no-store');
     const addonName = getEnvVar(c, 'ADDON_NAME') || 'Strelingo - Dual Language Subtitles';
     const manifest = getManifest(c, addonName);
-
-    let configObj: any = {};
-    if (configParam) {
-        try {
-            configObj = JSON.parse(decodeURIComponent(configParam));
-        } catch (e) {
-            console.error("Failed to parse config from configure URL:", e);
-        }
-    }
 
     if (manifest.config) {
         manifest.config = manifest.config.map(item => {
@@ -1055,6 +1018,8 @@ app.get('/:config', (c) => {
     if (configParam.endsWith('.json') || configParam === 'configure' || configParam === 'subtitles') {
         return c.notFound();
     }
+    // The redirect target carries the entire config, including any old keys.
+    c.header('Cache-Control', 'no-store');
     return c.redirect(`${publicBaseUrl(c)}/${encodeURIComponent(configParam)}/configure`);
 });
 
@@ -1080,6 +1045,7 @@ app.get('/subtitles/:filename', async (c) => {
 const DAY_SECONDS = 86400;
 const PAYLOAD_TTL_SECONDS = 30 * DAY_SECONDS;
 const MAX_SIGNED_PAYLOAD_LENGTH = 4096;
+const MAX_CHOICES = 4;
 const SUPPORTED_SUBTITLE_FORMATS = new Set(['srt', 'sub', 'vtt', 'ssa', 'ass', 'sbv', 'smi', 'lrc', 'dfxp', 'ttml']);
 
 function encodeBase64UrlSafe(str: string): string {
@@ -1143,7 +1109,14 @@ async function createSignedSubtitlePayload(c: any, exp: number, payload: Omit<La
         return null;
     }
 
-    const encodedPayload = encodeBase64UrlSafe(JSON.stringify(fullPayload));
+    let encodedPayload = encodeBase64UrlSafe(JSON.stringify(fullPayload));
+    // The separator and base64url SHA-256 signature use 44 characters.
+    if (encodedPayload.length + 44 > MAX_SIGNED_PAYLOAD_LENGTH) {
+        delete fullPayload.mainReserve;
+        delete fullPayload.transReserve;
+        encodedPayload = encodeBase64UrlSafe(JSON.stringify(fullPayload));
+        if (encodedPayload.length + 44 > MAX_SIGNED_PAYLOAD_LENGTH) return null;
+    }
     const signature = await hmacSha256Base64Url(secret, encodedPayload);
     return `${encodedPayload}.${signature}`;
 }
@@ -1215,6 +1188,8 @@ function validateLazySubtitlePayload(payload: any): LazySubtitlePayload {
         transUrl,
         transFormat,
         transLang,
+        mainReserve: payload.mainReserve === undefined ? undefined : normalizeSubtitleUrl(payload.mainReserve),
+        transReserve: payload.transReserve === undefined ? undefined : normalizeSubtitleUrl(payload.transReserve),
         outputOptions: payload.outputOptions === undefined ? undefined : getSubtitleOutputOptions(payload.outputOptions),
         storageFileName,
         s3Key,
@@ -1282,7 +1257,7 @@ function normalizeStorageKey(key: unknown): string {
 }
 
 function isSafeSubtitleUrl(urlString: string): boolean {
-    if (!urlString || urlString.length > 2048) return false;
+    if (typeof urlString !== 'string' || !urlString || urlString.length > 2048) return false;
 
     let parsed: URL;
     try {
@@ -1337,7 +1312,7 @@ function buildSubtitleFileName(
     episode: string | undefined,
     mainLang: string | undefined,
     transLang: string | undefined,
-    version: number,
+    version: string,
     outputOptions: SubtitleOutputOptions
 ): string {
     const safeMainLang = mainLang || 'eng';
@@ -1355,7 +1330,7 @@ function buildSubtitleStoragePath(
     episode: string | undefined,
     mainLang: string | undefined,
     transLang: string | undefined,
-    version: number,
+    version: string,
     outputOptions: SubtitleOutputOptions
 ): string {
     const safeMainLang = mainLang || 'eng';
@@ -1538,35 +1513,58 @@ function formatMergedSubtitle(cues: SRTLine[], options: SubtitleOutputOptions): 
     return options.subtitleFormat === 'ass' ? formatAss(cues, options) : formatSrt(cues);
 }
 
+// Never forward provider credentials to a reserve. Prefer a release outside
+// the four advertised choices, preserving the source order for the primary.
+function reserveUrl(chosen: SubtitleInfo, choices: SubtitleInfo[], visible: number): string | undefined {
+    if (chosen.provider || chosen.apiKey || chosen.lang === 'jpn' || chosen.format !== 'srt') return;
+    const usable = (other: SubtitleInfo) => other.url !== chosen.url && other.lang === chosen.lang &&
+        !other.provider && !other.apiKey && other.format === 'srt' && other.url.length <= 256;
+    const spare = choices.find((other, index) => index >= visible && usable(other));
+    return (spare ?? choices.find(usable))?.url;
+}
+
+type PairSources = Pick<LazySubtitlePayload, 'mainLang' | 'transLang' | 'mainReserve' | 'transReserve'>;
+
+async function mergePair(main: SRTLine[] | null, trans: SRTLine[] | null, sources: PairSources): Promise<SRTLine[]> {
+    // Compare before alignment. One cold merge can try at most one additional file.
+    async function replacement(url: string, lang: string, reference: SRTLine[]) {
+        const text = await fetchSubtitleContent(url, 'srt', lang);
+        const candidate = text && parseSrt(text);
+        return candidate && fitsDuration(candidate, reference) ? candidate : null;
+    }
+    if (sources.mainReserve && trans && (!main || isPartial(main, trans))) {
+        main = await replacement(sources.mainReserve, sources.mainLang, trans) ?? main;
+    } else if (sources.transReserve && main && (!trans || isPartial(trans, main))) {
+        trans = await replacement(sources.transReserve, sources.transLang, main) ?? trans;
+    }
+    return main && trans ? mergeSubtitlesByTime(main, trans) : [];
+}
+
 async function buildMergedSubtitle(params: LazySubtitlePayload): Promise<string> {
     const mainOptions = subtitleFetchOptions({ apiKey: params.mainApiKey, season: params.season, episode: params.episode });
     const transOptions = subtitleFetchOptions({ apiKey: params.transApiKey, season: params.season, episode: params.episode });
 
     const mainSubContent = await fetchSubtitleContent(params.mainUrl, params.mainFormat, params.mainLang, mainOptions);
-    if (!mainSubContent) throw new Error("Failed to fetch main subtitle");
+    if (mainSubContent === null) throw new Error("Failed to fetch main subtitle");
 
     const mainParsed = parseSrt(mainSubContent);
-    if (!mainParsed) throw new Error("Failed to parse main subtitle");
+    if (!mainParsed && !params.mainReserve) throw new Error("Failed to parse main subtitle");
 
     const transSubContent = await fetchSubtitleContent(params.transUrl, params.transFormat, params.transLang, transOptions);
-    if (!transSubContent) throw new Error("Failed to fetch translation subtitle");
+    if (transSubContent === null) throw new Error("Failed to fetch translation subtitle");
 
     const transParsed = parseSrt(transSubContent);
-    if (!transParsed) throw new Error("Failed to parse translation subtitle");
+    if (!transParsed && !params.transReserve) throw new Error("Failed to parse translation subtitle");
 
     console.log('[serve] merging subtitles');
 
-    const mergedParsed = mergeSubtitlesByTime(mainParsed, transParsed);
+    const mergedParsed = await mergePair(mainParsed, transParsed, params);
     if (!mergedParsed || mergedParsed.length === 0) throw new Error("Failed to merge subtitles");
 
     const subtitleContent = formatMergedSubtitle(mergedParsed, getSubtitleOutputOptions(params.outputOptions));
     if (!subtitleContent) throw new Error("Failed to format merged subtitles");
 
     return subtitleContent;
-}
-
-function emptySearch(c: Context) {
-    return c.json({ subtitles: [], cacheMaxAge: 60 }, 200, { 'Cache-Control': 'public, max-age=60, must-revalidate' });
 }
 
 // A 200 with an empty list would replace the last good response on refresh.
@@ -1576,20 +1574,15 @@ function unavailableSearch(c: Context) {
 }
 
 async function handleSubtitlesRequest(c: any) {
-    const configParam = c.req.param('config');
+    const { config: configObj, privateUrl } = readInstallConfig(c);
+    const scope = privateUrl ? 'private' : 'public';
+    const emptySearch = () => c.json({ subtitles: [], cacheMaxAge: 60 }, 200, {
+        'Cache-Control': `${scope}, max-age=60, must-revalidate`
+    });
     const type = c.req.param('type');
 
     const id = stripJsonExtension(c.req.param('idAndMaybeJson') || c.req.param('id'));
     const extraParam = stripJsonExtension(c.req.param('extraAndMaybeJson') || c.req.param('extra'));
-
-    let configObj: any = {};
-    if (configParam) {
-        try {
-            configObj = JSON.parse(decodeURIComponent(configParam));
-        } catch (e) {
-            console.error("[request] failed to parse config:", e);
-        }
-    }
 
     const outputOptions = getSubtitleOutputOptions(configObj);
     // Only negotiate (and split cache entries by) language when the user
@@ -1604,7 +1597,7 @@ async function handleSubtitlesRequest(c: any) {
 
     if (mainLang === transLang) {
         console.log(`[request] aborted: main and translation language are the same (${mainLang})`);
-        return c.json({ subtitles: [], cacheMaxAge: 3600 }, 200, { 'Cache-Control': 'public, max-age=3600' });
+        return c.json({ subtitles: [], cacheMaxAge: 3600 }, 200, { 'Cache-Control': `${scope}, max-age=3600` });
     }
 
     let imdbId = id;
@@ -1616,7 +1609,7 @@ async function handleSubtitlesRequest(c: any) {
         const resolved = resolveKitsuId(id);
         if (!resolved) {
             console.log(`[request] could not resolve Kitsu id ${id}`);
-            return emptySearch(c);
+            return emptySearch();
         }
         // buta-no-subs queries by the native Kitsu ID; OpenSubtitles needs the mapped IMDb ID.
         butaId = resolved.butaId;
@@ -1635,7 +1628,7 @@ async function handleSubtitlesRequest(c: any) {
 
     if (!imdbId || !imdbId.startsWith('tt')) {
         console.log(`[request] no valid IMDb id (${id})`);
-        return emptySearch(c);
+        return emptySearch();
     }
 
     const baseSearchParams: any = {
@@ -1663,48 +1656,39 @@ async function handleSubtitlesRequest(c: any) {
     try {
         const needsJapanese = mainLang === 'jpn' || transLang === 'jpn';
 
-        // Give fallback providers a chance even when the default lookup fails.
         const defaults = await fetchAllSubtitles(baseSearchParams, type, videoParams, needsJapanese);
         let allSubtitles = defaults ?? [];
 
-        // Optional, API-key providers (Wyzie / SubSource). Query only the specific
-        // languages passed in (so we never waste API credit on a language the
-        // defaults already covered).
-        const optionalCfg = parseOptionalProviderConfig(configObj);
-        const optionalEnabled = hasAnyOptionalProvider(optionalCfg);
-        const langNameOf = (code3: string) => languageMap[code3 as keyof typeof languageMap] || code3;
-        const fetchProviderSubs = async (langCodes: string[]): Promise<ProviderSub[]> => {
-            const uniqueCodes = [...new Set(langCodes.filter(Boolean))] as string[];
-            if (!optionalEnabled || uniqueCodes.length === 0) return [];
-            const langs = await resolveRequestedLangs(uniqueCodes, langNameOf);
-            return fetchOptionalProviderSubtitles({ imdbId, type, season, episode, langs }, optionalCfg);
+        const { apiKey, parallel } = parseSubsourceConfig(configObj);
+        const querySubsource = (codes: string[]) => {
+            const langs = [...new Set(codes)].map(code3 => ({
+                code3,
+                name: (languageMap[code3 as keyof typeof languageMap] || code3).toLowerCase()
+            }));
+            return fetchSubsource({ imdbId, type, season, episode, langs }, apiKey);
         };
 
-        // Parallel mode: query providers for both languages up front and pool the
-        // results with the defaults for the widest coverage.
-        if (optionalEnabled && optionalCfg.mode === 'parallel') {
-            const providerSubs = await fetchProviderSubs([mainLang, transLang].filter((l): l is string => Boolean(l)));
-            if (providerSubs.length > 0) allSubtitles = allSubtitles.concat(providerSubs);
+        if (apiKey && parallel) {
+            const codes = [mainLang, transLang].filter((code): code is string => Boolean(code));
+            allSubtitles = allSubtitles.concat(await querySubsource(codes));
         }
 
-        let mainSubInfoList = filterSubtitlesByLanguage(allSubtitles, mainLang || 'eng');
-        let transSubInfoList = filterSubtitlesByLanguage(allSubtitles, transLang || 'eng');
+        const movieFilename = type === 'movie' ? (videoParams.filename || '') : undefined;
+        let mainSubInfoList = filterSubtitlesByLanguage(allSubtitles, mainLang || 'eng', movieFilename);
+        let transSubInfoList = filterSubtitlesByLanguage(allSubtitles, transLang || 'eng', movieFilename);
 
-        // Fallback mode: query providers ONLY for the language(s) the defaults are
-        // missing — e.g. if English is already covered but Turkish isn't, ask the
-        // providers for Turkish only.
-        if (optionalEnabled && optionalCfg.mode === 'fallback') {
+        // Fallback spends API credit only on missing languages.
+        if (apiKey && !parallel) {
             const missingLangs: string[] = [];
             if ((mainSubInfoList?.length ?? 0) === 0 && mainLang) missingLangs.push(mainLang);
             if ((transSubInfoList?.length ?? 0) === 0 && transLang) missingLangs.push(transLang);
 
             if (missingLangs.length > 0) {
-                console.log(`[optional] fallback — querying providers for missing: ${missingLangs.join(', ')}`);
-                const providerSubs = await fetchProviderSubs(missingLangs);
+                const providerSubs = await querySubsource(missingLangs);
                 if (providerSubs.length > 0) {
                     allSubtitles = allSubtitles.concat(providerSubs);
-                    mainSubInfoList = filterSubtitlesByLanguage(allSubtitles, mainLang || 'eng');
-                    transSubInfoList = filterSubtitlesByLanguage(allSubtitles, transLang || 'eng');
+                    mainSubInfoList = filterSubtitlesByLanguage(allSubtitles, mainLang || 'eng', movieFilename);
+                    transSubInfoList = filterSubtitlesByLanguage(allSubtitles, transLang || 'eng', movieFilename);
                 }
             }
         }
@@ -1713,13 +1697,11 @@ async function handleSubtitlesRequest(c: any) {
 
         if (!mainSubInfoList?.length || !transSubInfoList?.length) {
             console.log('[result] missing one or both subtitle languages');
-            return defaults === null ? unavailableSearch(c) : emptySearch(c);
+            return defaults === null ? unavailableSearch(c) : emptySearch();
         }
 
-        // No re-ranking: use each source's own order as returned (OpenSubtitles
-        // first in its order, then any optional-provider results). The sources
-        // already order results sensibly, and re-ranking is skipped to avoid extra
-        // work / Cloudflare Workers subrequests.
+        // A deliberately split video can legitimately end much earlier.
+        const allowReserves = movieFilename !== undefined && !discNumber(movieFilename);
 
         const directServingEnabled = getEnvVar(c, 'ENABLE_DIRECT_SERVING') === 'true';
         const storageLazyRequested = getEnvVar(c, 'ENABLE_STORAGE_LAZY_SERVING') === 'true';
@@ -1750,7 +1732,7 @@ async function handleSubtitlesRequest(c: any) {
 
         if (!selectedMainSubInfo || (!lazyServingEnabled && !mainParsed)) {
             console.log('[result] no usable main subtitle — returning empty');
-            return emptySearch(c);
+            return emptySearch();
         }
 
         console.log(`[main] selected ${selectedMainSubInfo.releaseName} (id=${selectedMainSubInfo.id})`);
@@ -1761,20 +1743,30 @@ async function handleSubtitlesRequest(c: any) {
         const exp = now + PAYLOAD_TTL_SECONDS - (directServingEnabled ? now % DAY_SECONDS : 0);
         const workerUrl = lazyServingEnabled ? publicBaseUrl(c) : undefined;
         const finalSubtitles = [];
-        const usedTransUrls = new Set();
+        const usedTransUrls = new Set<string>();
+        const mainReserve = allowReserves ? reserveUrl(selectedMainSubInfo, mainSubInfoList, 1) : undefined;
 
         for (const transSubInfo of transSubInfoList) {
-            if (finalSubtitles.length >= 4) break;
+            if (finalSubtitles.length >= MAX_CHOICES) break;
             if (usedTransUrls.has(transSubInfo.url)) continue;
             usedTransUrls.add(transSubInfo.url);
 
             const version = finalSubtitles.length + 1;
+            const transReserve = allowReserves ? reserveUrl(transSubInfo, transSubInfoList, MAX_CHOICES) : undefined;
+            // A new selection can move a different release into an existing storage slot.
+            // Include its identity so old partial files cannot shadow the replacement.
+            let slot = String(version);
+            if (type === 'movie' && (!workerUrl || storageLazyServingEnabled)) {
+                const pair = JSON.stringify([selectedMainSubInfo.url, transSubInfo.url, mainReserve, transReserve]);
+                const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pair));
+                slot += '_' + encodeBytesBase64Url(digest).slice(0, 16);
+            }
 
             let uploadUrl: string | null = null;
             let subtitleEntryId = `merged-${selectedMainSubInfo.id}-${transSubInfo.id}`;
             if (outputOptions.subtitleFormat === 'ass') subtitleEntryId += subtitleFileExtension(outputOptions);
-            const subtitleFileName = buildSubtitleFileName(type, imdbId, season, episode, mainLang, transLang, version, outputOptions);
-            const storagePath = buildSubtitleStoragePath(type, imdbId, season, episode, mainLang, transLang, version, outputOptions);
+            const subtitleFileName = buildSubtitleFileName(type, imdbId, season, episode, mainLang, transLang, slot, outputOptions);
+            const storagePath = buildSubtitleStoragePath(type, imdbId, season, episode, mainLang, transLang, slot, outputOptions);
             const s3Key = buildS3SubtitleKey(getEnvVar(c, 'S3_PREFIX') || '', storagePath);
 
             if (workerUrl) {
@@ -1785,6 +1777,8 @@ async function handleSubtitlesRequest(c: any) {
                     transUrl: transSubInfo.url,
                     transFormat: transSubInfo.format || 'srt',
                     transLang: transSubInfo.lang || transLang || 'eng',
+                    mainReserve,
+                    transReserve,
                     outputOptions: outputOptions.subtitleFormat === 'ass' ? outputOptions : undefined,
                     storageFileName: storageLazyServingEnabled ? subtitleFileName : undefined,
                     s3Key: storageLazyServingEnabled ? s3Key : undefined,
@@ -1816,7 +1810,9 @@ async function handleSubtitlesRequest(c: any) {
                     const transParsed = parseSrt(transSubContent);
                     if (!mainParsed || !transParsed) continue;
 
-                    const mergedParsed = mergeSubtitlesByTime(mainParsed, transParsed);
+                    const mergedParsed = await mergePair(mainParsed, transParsed, {
+                        mainLang: selectedMainSubInfo.lang, transLang: transSubInfo.lang, mainReserve, transReserve
+                    });
                     if (!mergedParsed || mergedParsed.length === 0) continue;
 
                     const subtitleContent = formatMergedSubtitle(mergedParsed, outputOptions);
@@ -1844,7 +1840,7 @@ async function handleSubtitlesRequest(c: any) {
         console.log(`[result] returning ${finalSubtitles.length} merged subtitle(s)`);
 
         if (!finalSubtitles.length) {
-            return emptySearch(c);
+            return emptySearch();
         }
         // Workers Cache already keys by the full path, including video metadata.
         // s-maxage disables stale-while-revalidate on Cloudflare.
@@ -1853,7 +1849,7 @@ async function handleSubtitlesRequest(c: any) {
             cacheMaxAge: 6 * 3600,
             staleRevalidate: 24 * 3600
         }, 200, {
-            'Cache-Control': optionalEnabled
+            'Cache-Control': privateUrl
                 ? 'private, max-age=21600, must-revalidate'
                 : 'public, max-age=21600, stale-while-revalidate=86400, stale-if-error=86400',
         });

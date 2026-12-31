@@ -49,20 +49,19 @@ or visit the addon page here:
 * OpenSubtitles.
 * [Buta no subs Stremio addon](https://github.com/Pigamer37/buta-no-subs-stremio-addon) for better japanese subtitles (Implemented by @Pigamer37).
 
-### Optional (bring your own API key)
-Extra subtitle sources you can enable on the addon install page. They live in a collapsed **"Optional Providers"** section and stay **disabled unless you paste in their API key** — your two defaults above are never affected. Each field on the config page shows the provider's free usage limits and a **"Get key"** link.
+### SubSource (optional)
 
-* **[Wyzie Subs](https://sub.wyzie.io)** — an aggregator that itself pulls from many upstream sources (OpenSubtitles, SubDL, Subf2m, Podnapisi, Gestdown, YIFY, and several anime sources, plus on-demand AI translation). A set of checkboxes lets you choose exactly which of these sources to query. A free key covers the free sources; a Pro key unlocks the rest. Get a free key at [store.wyzie.io/redeem](https://store.wyzie.io/redeem).
-* **[SubSource](https://subsource.net)** — large community subtitle catalog (successor to the Subscene archive). Downloads arrive as ZIP archives and are extracted automatically. Limits: 60 requests/min, 1,800/hour, 7,200/day.
+Open **SubSource (optional)** on the install page and select **Get key** to generate a key from your [SubSource](https://subsource.net) profile. Leave the key blank to use only the built-in sources. Strelingo extracts SubSource ZIP downloads automatically.
 
-**Providers mode.** A toggle controls when the optional providers are queried:
-* **Fallback** *(default)* — only query your provider keys when OpenSubtitles + Buta-no-subs return nothing for your chosen main/translation language. This conserves your API credit.
-* **Parallel** — always query enabled providers alongside the defaults and pool all results, for the widest coverage (uses more API credit).
+* **Fallback** (default) queries SubSource only for languages missing from the built-in results.
+* **Parallel** queries SubSource for both languages on every search and combines the results with the built-in sources. This uses more API credit.
+
+Existing installs keep their language, appearance and SubSource settings. Strelingo ignores settings for retired providers. To remove an old key from the URL stored in Stremio, open the configuration page and reinstall with the new link.
 
 ## Features
 
-*   Fetches subtitles from OpenSubtitles, plus optional API-key providers (Wyzie Subs, SubSource).
-*   Automatically detects the best available subtitles for two selected languages.
+*   Fetches subtitles from OpenSubtitles and optionally SubSource.
+*   Lists up to four subtitle choices. For movies, Strelingo uses release names to avoid partial discs, trailers and forced-only subtitles when regular tracks are available. A filename marked CD1 or CD2 gives priority to the matching disc.
 *   Handles multiple subtitle formats (SRT, ASS/SSA, VTT, SUB, SBV, SMI, LRC, TTML) and auto-extracts ZIP-archived downloads from providers.
 *   **Robust encoding detection:** Handles UTF-16 LE/BE (with BOM), double-encoded BOMs, legacy encodings (Windows-1251, ISO-8859-x), and repairs double-encoded UTF-8 text (Implemented by @ravisorg).
 *   Merges the main language and translation language subtitles into a single `.srt` file by default, with optional styled `.ass` output.
@@ -73,13 +72,13 @@ Extra subtitle sources you can enable on the addon install page. They live in a 
     *   Main Language (Audio Language)
     *   Translation Language (Your Language)
     *   Optional ASS output with separate colors, fonts, sizes and regular/bold/italic/bold italic text styles for both languages, plus a shared distance from the bottom (0–80%) to move the pair vertically
-    *   Optional provider API keys (Wyzie, SubSource), Wyzie source selection, and fallback/parallel provider mode
+    *   Optional SubSource API key and fallback or parallel mode
 
 ## Requirements
 
 *   [Node.js](https://nodejs.org/) 22.19.0 or newer. Node 26 LTS is used in Docker.
 *   [npm](https://www.npmjs.com/)
-*   Storage modes reuse existing generated subtitles when the same movie/episode, language pair, and version filename already exists. ASS filenames also include the appearance settings so changing styles produces a separate file. Both formats work with direct serving, lazy storage generation, Vercel Blob, S3-compatible storage and local storage.
+*   Storage modes reuse existing generated subtitles by filename. Starting with v0.3.1, stored movie filenames also identify the selected source URLs and backups. Older movie files remain on disk or in your bucket, and new requests generate fresh copies. ASS filenames also include the appearance settings so changing styles produces a separate file. Both formats work with direct serving, lazy storage generation, Vercel Blob, S3-compatible storage and local storage.
 *   **Storage / Serving Configuration** - Configure your choice via the `.env` file (see [`.env.example`](.env.example) for all options):
     *   **Option 1: Vercel Blob** (cloud) - Create a Vercel Blob in [Vercel Dashboard](https://vercel.com/dashboard/stores), copy the token, and put it in your `.env` as `BLOB_READ_WRITE_TOKEN`
     *   **Option 2: S3-Compatible Storage** (cloud / self-hosted) - Configure `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_PUBLIC_BASE_URL`. Works with AWS S3, Cloudflare R2, Supabase Storage S3, Backblaze B2, DigitalOcean Spaces, Wasabi, MinIO, and similar providers.
@@ -133,7 +132,7 @@ The addon will be available at `http://localhost:7000/manifest.json`.
     *   Select your desired **Translation Language** (typically your native language or the one you want for comparison).
     *   **Note:** The Translation Language field is automatically pre-filled with your browser's language if not previously configured!
     *   *(Optional)* Expand **"Subtitle Appearance"**, choose **ASS (styled subtitles)**, and set colors, fonts, sizes and text styles for each language. Set **"Distance from bottom (%)"** to move both lines up or down together. These controls appear only when ASS is selected. Leave **SRT** selected for the existing output. Reinstall with the updated configuration to apply changes.
-    *   *(Optional)* Expand the **"Optional Providers"** section to add Wyzie / SubSource API keys, pick which Wyzie sources to query, and set the provider mode. Leave it collapsed/empty to use only the default sources.
+    *   *(Optional)* Expand **SubSource (optional)** to add your API key and choose a search mode.
 4.  Click the "Install Addon" button or link displayed on the page (it might be at the bottom).
 5.  Your browser might ask for permission to open the link with Stremio. Allow it.
 6.  Stremio should open and prompt you to confirm the installation **with your selected configuration**. Click "Install".
@@ -143,6 +142,8 @@ The addon is now installed and configured with your chosen languages.
 ## Testing
 
 See the [matching benchmark and results](docs/subtitle-matching.md) to compare two revisions on the same subtitle releases.
+
+Run `npm run test:releases` offline to check [release selection and recovery](docs/direct-serving-cache.md#release-selection-in-v031), empty cues and storage reuse.
 
 Run `npm run test:cache` offline to check [direct serving, cache expiry and failure handling](docs/direct-serving-cache.md).
 
@@ -163,7 +164,7 @@ Tests validate that decoded subtitles contain expected native-language strings (
 
 *   **Backend:** Node.js + TypeScript
 *   **Framework:** Hono (works on Vercel, Cloudflare Workers, and Node.js)
-*   **Subtitle Sources:** OpenSubtitles API, [Buta no Subs Stremio addon](https://github.com/Pigamer37/buta-no-subs-stremio-addon), and optional key-based providers ([Wyzie Subs](https://sub.wyzie.io), [SubSource](https://subsource.net))
+*   **Subtitle Sources:** OpenSubtitles API, [Buta no Subs Stremio addon](https://github.com/Pigamer37/buta-no-subs-stremio-addon), and optional [SubSource](https://subsource.net)
 *   **HTTP Requests:** Native fetch
 *   **Subtitle Parsing:** `srt-parser-2` + built-in multi-format converter
 *   **ZIP Extraction:** `fflate` (for zipped provider downloads)

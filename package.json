@@ -1,6 +1,6 @@
 {
   "name": "strelingo-addon",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Stremio addon (Strelingo) for dual language subtitles using OpenSubtitles",
   "main": "src/index.ts",
   "type": "module",
@@ -15,7 +15,9 @@
     "bench:matching": "tsx test/benchmarkMatching.ts",
     "fetch:matching": "tsx test/fetchMatchingSamples.ts",
     "test:cache": "tsx test/directCache.test.ts",
-    "test": "npm run test:matching && npm run test:cache && tsx test/preview.test.ts && tsx test/encoding.test.ts && tsx test/e2e.test.ts",
+    "test:releases": "tsx test/releaseSelection.test.ts",
+    "test:providers": "tsx test/providers.test.ts",
+    "test": "npm run test:matching && npm run test:cache && npm run test:releases && tsx test/preview.test.ts && npm run test:providers && tsx test/encoding.test.ts && tsx test/e2e.test.ts",
     "test:encoding": "tsx test/encoding.test.ts",
     "test:e2e": "tsx test/e2e.test.ts"
   },
