@@ -1,18 +1,13 @@
-FROM node:20-alpine
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 WORKDIR /app
 
-# Copy package files first for better layer caching
-COPY package*.json ./
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci --omit=dev --no-audit --no-fund
 
-# Install all dependencies (including tsx for running TypeScript)
-RUN npm install
+COPY tsconfig.json ./
+COPY src ./src
+COPY assets ./assets
 
-# Copy source code
-COPY . .
-
-# Expose the default port
 EXPOSE 7000
-
-# Run the addon with tsx
-CMD ["npx", "tsx", "src/index.ts"] 
+CMD ["node", "--import", "tsx", "src/index.ts"]

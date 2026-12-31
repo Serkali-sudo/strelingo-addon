@@ -1,13 +1,13 @@
 {
   "name": "strelingo-addon",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Stremio addon (Strelingo) for dual language subtitles using OpenSubtitles",
   "main": "src/index.ts",
   "type": "module",
   "scripts": {
-    "start": "npx tsx src/index.ts",
+    "start": "tsx src/index.ts",
     "dev": "wrangler dev src/index.ts",
-    "dev:node": "npx tsx watch src/index.ts",
+    "dev:node": "tsx watch src/index.ts",
     "build": "tsc",
     "deploy": "wrangler deploy src/index.ts",
     "deploy:vercel": "vercel --prod",
@@ -15,31 +15,36 @@
     "bench:matching": "tsx test/benchmarkMatching.ts",
     "fetch:matching": "tsx test/fetchMatchingSamples.ts",
     "test:cache": "tsx test/directCache.test.ts",
-    "test": "npm run test:matching && npm run test:cache && tsx test/preview.test.ts && npx tsx test/encoding.test.ts && npx tsx test/e2e.test.ts",
-    "test:encoding": "npx tsx test/encoding.test.ts",
-    "test:e2e": "npx tsx test/e2e.test.ts"
+    "test": "npm run test:matching && npm run test:cache && tsx test/preview.test.ts && tsx test/encoding.test.ts && tsx test/e2e.test.ts",
+    "test:encoding": "tsx test/encoding.test.ts",
+    "test:e2e": "tsx test/e2e.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1078.0",
-    "@hono/node-server": "2.0.6",
-    "@vercel/blob": "2.5.0",
-    "chardet": "2.2.0",
-    "dotenv": "17.4.2",
-    "fflate": "0.8.3",
+    "@aws-sdk/client-s3": "3.1200.0",
+    "@hono/node-server": "2.2.0",
+    "@vercel/blob": "3.0.1",
+    "chardet": "2.2.3",
+    "dotenv": "18.0.10",
+    "fflate": "0.8.4",
     "franc-all": "7.2.0",
-    "hono": "4.12.27",
-    "iconv-lite": "0.7.2",
+    "hono": "5.0.7",
+    "iconv-lite": "1.1.0",
     "iso-639-3": "3.0.1",
-    "srt-parser-2": "1.2.3",
-    "tsx": "4.22.4"
+    "srt-parser-2": "1.2.5",
+    "tsx": "4.23.18"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "4.20260518.1",
-    "@types/node": "24.19.5",
-    "typescript": "6.0.3",
+    "@cloudflare/workers-types": "5.20261229.1",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
     "wrangler": "4.177.0"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.19.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }

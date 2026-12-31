@@ -1,0 +1,7 @@
+*
+!package.json
+!package-lock.json
+!.npmrc
+!tsconfig.json
+!src/
+!assets/
