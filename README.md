@@ -62,7 +62,7 @@ Extra subtitle sources you can enable on the addon install page. They live in a 
 ## Features
 
 *   Fetches subtitles from OpenSubtitles, plus optional API-key providers (Wyzie Subs, SubSource).
-*   Automatically detects the best available subtitles for two selected languages.
+*   Lists up to four subtitle choices. For movies, Strelingo uses release names to avoid partial discs, trailers and forced-only subtitles when regular tracks are available. A filename marked CD1 or CD2 gives priority to the matching disc.
 *   Handles multiple subtitle formats (SRT, ASS/SSA, VTT, SUB, SBV, SMI, LRC, TTML) and auto-extracts ZIP-archived downloads from providers.
 *   **Robust encoding detection:** Handles UTF-16 LE/BE (with BOM), double-encoded BOMs, legacy encodings (Windows-1251, ISO-8859-x), and repairs double-encoded UTF-8 text (Implemented by @ravisorg).
 *   Merges the main language and translation language subtitles into a single `.srt` file by default, with optional styled `.ass` output.
@@ -79,7 +79,7 @@ Extra subtitle sources you can enable on the addon install page. They live in a 
 
 *   [Node.js](https://nodejs.org/) 22.19.0 or newer. Node 26 LTS is used in Docker.
 *   [npm](https://www.npmjs.com/)
-*   Storage modes reuse existing generated subtitles when the same movie/episode, language pair, and version filename already exists. ASS filenames also include the appearance settings so changing styles produces a separate file. Both formats work with direct serving, lazy storage generation, Vercel Blob, S3-compatible storage and local storage.
+*   Storage modes reuse existing generated subtitles by filename. Starting with v0.3.1, stored movie filenames also identify the selected source URLs and backups. Older movie files remain on disk or in your bucket, and new requests generate fresh copies. ASS filenames also include the appearance settings so changing styles produces a separate file. Both formats work with direct serving, lazy storage generation, Vercel Blob, S3-compatible storage and local storage.
 *   **Storage / Serving Configuration** - Configure your choice via the `.env` file (see [`.env.example`](.env.example) for all options):
     *   **Option 1: Vercel Blob** (cloud) - Create a Vercel Blob in [Vercel Dashboard](https://vercel.com/dashboard/stores), copy the token, and put it in your `.env` as `BLOB_READ_WRITE_TOKEN`
     *   **Option 2: S3-Compatible Storage** (cloud / self-hosted) - Configure `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_PUBLIC_BASE_URL`. Works with AWS S3, Cloudflare R2, Supabase Storage S3, Backblaze B2, DigitalOcean Spaces, Wasabi, MinIO, and similar providers.
@@ -143,6 +143,8 @@ The addon is now installed and configured with your chosen languages.
 ## Testing
 
 See the [matching benchmark and results](docs/subtitle-matching.md) to compare two revisions on the same subtitle releases.
+
+Run `npm run test:releases` offline to check [release selection and recovery](docs/direct-serving-cache.md#release-selection-in-v031), empty cues and storage reuse.
 
 Run `npm run test:cache` offline to check [direct serving, cache expiry and failure handling](docs/direct-serving-cache.md).
 
