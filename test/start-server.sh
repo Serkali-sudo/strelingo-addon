@@ -27,7 +27,7 @@ echo "Starting server on port $PORT..."
 echo "Log file: $LOG_FILE"
 
 # Start with tsx in background, redirect output to log file
-nohup npx tsx src/index.ts > "$LOG_FILE" 2>&1 &
+nohup node --import tsx src/index.ts > "$LOG_FILE" 2>&1 &
 PID=$!
 
 # Save PID

@@ -791,7 +791,7 @@ function getManifest(c: Context, addonName: string): Manifest {
     const signature = previewLabel(c) ? undefined : getEnvVar(c, 'STREMIO_ADDONS_SIGNATURE')?.trim();
     return {
         id: 'com.serhat.strelingo',
-        version: '0.2.1',
+        version: '0.3.0',
         name: addonName,
         description: 'Provides dual subtitles (main + translation) from OpenSubtitles for language learning.',
         githubUrl: 'https://github.com/Serkali-sudo/strelingo-addon',
@@ -1409,9 +1409,9 @@ function getS3PublicSubtitleUrl(config: S3StorageConfig, key: string): string {
     return `${config.publicBaseUrl}/${key.split('/').map(encodeURIComponent).join('/')}`;
 }
 
-async function getExistingVercelBlobUrl(pathname: string): Promise<string | null> {
+async function getExistingVercelBlobUrl(pathname: string, token?: string): Promise<string | null> {
     try {
-        const blob = await head(pathname);
+        const blob = await head(pathname, { token });
         return blob?.url || null;
     } catch {
         return null;
@@ -1463,7 +1463,7 @@ async function findExistingStoredSubtitleUrl(
 ): Promise<{ url: string; suffix: string } | null> {
     const skipVercelBlob = getEnvVar(c, 'SKIP_VERCEL_BLOB') === 'true';
     if (!skipVercelBlob) {
-        const existingBlobUrl = await getExistingVercelBlobUrl(fileName);
+        const existingBlobUrl = await getExistingVercelBlobUrl(fileName, c.env?.BLOB_READ_WRITE_TOKEN);
         if (existingBlobUrl) return { url: existingBlobUrl, suffix: '-vercel' };
     }
 
@@ -1495,11 +1495,16 @@ async function storeMergedSubtitle(
             const { url } = await put(
                 fileName,
                 subtitleContent,
-                { access: 'public', addRandomSuffix: false, contentType: subtitleContentType(fileName) }
+                {
+                    token: c.env?.BLOB_READ_WRITE_TOKEN,
+                    access: 'public',
+                    addRandomSuffix: false,
+                    contentType: subtitleContentType(fileName)
+                }
             );
             return { url, suffix: '-vercel' };
         } catch {
-            const existingBlobUrl = await getExistingVercelBlobUrl(fileName);
+            const existingBlobUrl = await getExistingVercelBlobUrl(fileName, c.env?.BLOB_READ_WRITE_TOKEN);
             if (existingBlobUrl) return { url: existingBlobUrl, suffix: '-vercel' };
         }
     }

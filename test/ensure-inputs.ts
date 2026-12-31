@@ -9,7 +9,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import movies from './movies';
 import type { MovieConfig } from './movies';
@@ -47,7 +47,7 @@ async function downloadMovie(movie: MovieConfig): Promise<void> {
     const downloadScript = path.join(__dirname, 'download-inputs.ts');
 
     try {
-        execSync(`npx tsx "${downloadScript}" ${movie.id}`, {
+        execFileSync(process.execPath, ['--import', 'tsx', downloadScript, movie.id], {
             stdio: 'inherit',
             cwd: path.dirname(__dirname)
         });

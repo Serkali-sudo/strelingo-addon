@@ -13,6 +13,8 @@ Deploy to Cloudflare Workers in one click:
 
 Strelingo enables the public [`workers.dev` address](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) by default. You can self-host without a custom domain. For direct serving, set a random `SUBTITLE_PAYLOAD_SECRET` as a Worker secret.
 
+Use Node 22.19.0 or newer for Workers Builds. The Worker reads secrets from request bindings. Keep `nodejs_compat_do_not_populate_process_env` enabled so the runtime does not copy them into `process.env`.
+
 A custom domain can serve the same Worker alongside `workers.dev`. Rules scoped to your own domain do not cover the additional address. To disable the public `workers.dev` address, set `"workers_dev": false` in `wrangler.jsonc` before deploying. The separate `preview_urls` setting controls legacy version previews.
 
 If you rename the Worker, set `vars.WORKER_NAME` in `wrangler.jsonc` to the same value as `name`. This lets Strelingo recognize legacy branch and version preview URLs. Recognized previews keep their own origin and omit directory registration even when they inherit production settings.
@@ -75,7 +77,7 @@ Extra subtitle sources you can enable on the addon install page. They live in a 
 
 ## Requirements
 
-*   [Node.js](https://nodejs.org/) (Version 18 or higher)
+*   [Node.js](https://nodejs.org/) 22.19.0 or newer. Node 26 LTS is used in Docker.
 *   [npm](https://www.npmjs.com/)
 *   Storage modes reuse existing generated subtitles when the same movie/episode, language pair, and version filename already exists. ASS filenames also include the appearance settings so changing styles produces a separate file. Both formats work with direct serving, lazy storage generation, Vercel Blob, S3-compatible storage and local storage.
 *   **Storage / Serving Configuration** - Configure your choice via the `.env` file (see [`.env.example`](.env.example) for all options):
@@ -96,8 +98,9 @@ Extra subtitle sources you can enable on the addon install page. They live in a 
     ```
 2.  **Install dependencies:**
     ```bash
-    npm install
+    npm ci
     ```
+    Keep optional packages enabled. TypeScript, esbuild and workerd use platform-specific binaries. The project pins dependencies in `package-lock.json` and disables install scripts in `.npmrc`.
 3.  **Configure storage** (create `.env` file):
     ```bash
     # Copy the example configuration
